@@ -84,3 +84,100 @@ def test_closed_loop_next_frame_depends_on_actual_q():
 def test_timestamp_wrap_mapping_is_not_wall_clock():
     assert unwrap_near(10,2**32-10)==2**32+10
     assert unwrap_near(2**32-20,2**32+10)==2**32-20
+
+def test_real_live_adapter_hal_double(firmware,tmp_path):
+    import os,shutil,subprocess
+    from pathlib import Path
+    cc=shutil.which('gcc') or 'C:/msys64/mingw64/bin/gcc.exe'
+    exe=tmp_path/('adapter.exe' if os.name=='nt' else 'adapter')
+    env=dict(os.environ);env['PATH']=str(Path(cc).parent)+os.pathsep+env.get('PATH','')
+    subprocess.run([cc,'-std=c99','-O2','-Wall','-Wextra','-Werror','-Wno-unused-function','-Wno-unused-variable',
+                    '-I'+str(firmware/'Core/Inc'),'-I'+str(firmware/'tests'),
+                    str(firmware/'tests/live_adapter_test.c'),str(firmware/'Core/Src/closed_loop.c'),'-o',str(exe)],
+                   check=True,capture_output=True,text=True,env=env,timeout=30)
+    result=subprocess.run([str(exe)],check=True,capture_output=True,text=True,env=env,timeout=10)
+    assert 'passed (HAL double)' in result.stdout
+
+def test_initial_qualification_is_single_motor_and_bounded(tmp_path):
+    path=tmp_path/'qualification.json';path.write_text(json.dumps(dict(unloaded=True,external_estop_verified=True,operator='test',date='test')))
+    a=parser().parse_args(['--mode','qualify','--enable-motion','--qualification',str(path),'--amplitude','0.005','--duration','2'])
+    assert authorization(a)
+    a.motors=[0x11,0x12]
+    with pytest.raises(PermissionError):authorization(a)
+    a.motors=[0x11];a.amplitude=.006
+    with pytest.raises(PermissionError):authorization(a)
+
+class TransactionTransport:
+    """Host orchestration double, not a performance simulator or firmware substitute."""
+    def __init__(self):
+        self.time=100000.;self.calls=[]
+        self.boards={b:dict(state=State.READY,prepared=0,committed=0,dispatched=0,tick=120000,cycle=1,digest=0,fault=0) for b in IDS}
+    def rpc(self,f,**kw):
+        from closed_loop.live_protocol import REPHASE,ESTOP,DIAG,LIVE_CAPS
+        self.calls.append(f);s=self.boards[f.board];t=self.time;self.time+=10
+        if f.op==REPHASE:s['tick']=f.apply_us
+        if f.op==Op.PREPARE:
+            if f.deadline_us<=t:s['fault']=4;s['state']=State.FAULT
+            else:
+                assert f.apply_us==s['tick']
+                s['state']=State.PREPARING if f.part==0 else State.PREPARED;s['prepared']=f.seq;s['digest']=f.digest
+        if f.op==Op.COMMIT:s['committed']=f.seq;s['state']=State.COMMITTED
+        if s['state']==State.COMMITTED and t>=s['tick']:
+            s['dispatched']=s['committed'];s['state']=State.ACTIVE;s['tick']+=20000;s['cycle']+=1
+        if f.op==ESTOP:s['state']=State.FAULT;s['fault']=11
+        p=struct.pack('<QBBH8IHHI',123,s['state'],s['fault'],LIVE_CAPS,
+                      s['prepared'],s['prepared'],s['committed'],s['dispatched'],s['cycle'],s['tick'],0,0,
+                      int(bool(s['dispatched'])),int(bool(s['dispatched'])),0)
+        op=0x86
+        if f.op==DIAG:p=bytes(52);op=0x8c
+        answer=frame(op,f.board,session=f.session,seq=f.seq,digest=s['digest'],apply_us=int(t),deadline_us=int(t),payload=p)
+        return answer,dict(host_tx_us=t,host_rx_us=t+10,spi_rtt_ms=.01,first_transfer_ms=.005)
+
+def coordinator_fixture():
+    from closed_loop.live import LiveCoordinator
+    from closed_loop.timing import ClockEstimate
+    t=TransactionTransport();c=LiveCoordinator(t,clock=lambda:t.time);c.session=1
+    for b in IDS:
+        c.boot[b]=123;c.statuses[b]={'session':1};c.board_epochs[b]=120000;c.masks[b]=1
+        c.clocks[b]=ClockEstimate(0,10,100000,300000,200,123)
+    return c,t
+
+def test_offset_change_requires_acknowledged_next_tick():
+    from closed_loop.live_protocol import REPHASE
+    from closed_loop.timing import ClockEstimate
+    c,t=coordinator_fixture();targets={i:0. for i in MOTORS}
+    c.submit(targets,cycle=1,apply_us=120000,deadline_us=119000)
+    assert c.uncertain and c.pending==1
+    t.time=120020;c.confirm();assert c.confirmed_seq==1 and not c.uncertain
+    t.time=128000
+    for b in IDS:c.clocks[b]=ClockEstimate(17,10,128000,300000,200,123)
+    c.submit(targets,cycle=2,apply_us=140000,deadline_us=139000)
+    for b in IDS:
+        phase=[f for f in t.calls if f.board==b and f.op==REPHASE]
+        targets_sent=[f for f in t.calls if f.board==b and f.op==Op.PREPARE and f.cycle==2]
+        assert phase[-1].apply_us==140017 and all(f.apply_us==140017 for f in targets_sent)
+
+def test_uncertain_dual_commit_stops_without_advancing():
+    from closed_loop.live_protocol import ESTOP
+    c,t=coordinator_fixture();c.submit({i:0. for i in MOTORS},cycle=1,apply_us=120000,deadline_us=119000,drop_commit_board=0xb1)
+    t.time=120020
+    with pytest.raises(RuntimeError,match='evidence'):c.confirm()
+    assert c.pending==1 and c.uncertain and c.confirmed_seq==0
+    assert {f.board for f in t.calls if f.op==ESTOP}==set(IDS)
+
+def test_expired_fault_injection_reaches_mcu_transport():
+    c,t=coordinator_fixture()
+    result=c.inject_expired({i:0. for i in MOTORS},1,120000)
+    sent=[f for f in t.calls if f.op==Op.PREPARE]
+    assert result['expired_rejected'] and len(sent)==1 and sent[0].deadline_us<t.time
+
+def test_summary_uses_mcu_counter_wrap_not_clock_fit_jitter(tmp_path):
+    from closed_loop.bench_io import CsvLog,summarize
+    path=tmp_path/'cycles.csv';log=CsvLog(path)
+    for i,t in enumerate((2**32-10000,10000)):
+        log.record(dict(board=161,cycle=i,actual_dispatch_time=100000+i*20100,status='confirmed_can_tx',
+            mcu_diag=json.dumps(dict(dispatch_us=t,scheduled_us=t)),can_enqueue_time='{}',can_tx_time='{}',
+            observation_motor_states='{}',host_time_us=150000,deadline_miss_count=0))
+    assert not log.close()['error']
+    result=summarize(path)
+    assert result['mcu_period_abs_error_us']['161']['max']==0

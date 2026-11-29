@@ -29,10 +29,16 @@ def next_targets(mode,observed,centers,selected,t,previous,amplitude=.02):
     return target
 
 def authorization(args):
-    if args.mode in ('state','recover','commission'):return False
+    if args.mode in ('link','state','recover','commission'):return False
     if not args.enable_motion:raise PermissionError('motion requires --enable-motion')
     if not args.qualification:raise PermissionError('motion requires a signed-off qualification JSON')
-    q=json.loads(Path(args.qualification).read_text())
+    q=json.loads(Path(args.qualification).read_text(encoding='utf-8-sig'))
+    if args.mode=='qualify':
+        if len(args.motors)!=1 or args.amplitude>.005 or args.duration>10:
+            raise PermissionError('initial qualification: exactly one motor, <=0.005 rad, <=10 seconds')
+        if not (q.get('unloaded') is True and q.get('external_estop_verified') is True and q.get('operator') and q.get('date')):
+            raise PermissionError('initial qualification needs unloaded motor and verified independent power cut')
+        return True
     required=('unloaded','external_estop_verified','type4_stop_verified','motor_timeout_verified','spi_recovery_verified')
     if any(q.get(k) is not True for k in required) or not q.get('operator') or not q.get('date'):
         raise PermissionError('incomplete现场 qualification; first perform state/stop/watchdog acceptance')
@@ -43,7 +49,7 @@ def authorization(args):
 
 def parser():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--mode',choices=('state','recover','commission','step','sine','multi','closed-loop','delay','cpu','disconnect','expired','board-loss','watchdog'),default='state')
+    p.add_argument('--mode',choices=('link','state','recover','commission','qualify','step','sine','multi','closed-loop','delay','cpu','disconnect','expired','board-loss','watchdog'),default='state')
     p.add_argument('--motors',type=lambda x:int(x,0),nargs='+',default=[0x11])
     p.add_argument('--enable-motion',action='store_true');p.add_argument('--qualification')
     p.add_argument('--duration',type=float,default=10);p.add_argument('--amplitude',type=float,default=.02)
@@ -70,15 +76,32 @@ def main(argv=None):
     allowed=authorization(args)
     output=Path(args.output)/time.strftime('%Y%m%d_%H%M%S');output.mkdir(parents=True,exist_ok=False)
     (output/'run.json').write_text(json.dumps(vars(args),indent=2),encoding='utf-8')
-    log=CsvLog(output/'cycles.csv');imu=None;c=None;failure=None;last_start=None;workers=[]
+    log=CsvLog(output/'cycles.csv');imu=None;c=None;failure=None;last_start=None;workers=[];stop_result=None
     import multiprocessing as mp
     stop=mp.get_context('spawn').Event()
     try:
+        # Spawn before arming: process startup must never consume a motor deadline.
+        if args.mode=='cpu':
+            for _ in range(args.cpu_workers):
+                w=mp.get_context('spawn').Process(target=_burn,args=(stop,),daemon=True);w.start();workers.append(w)
         with SpiProcess(speed_hz=args.speed_hz,gap_us=args.gap_us) as transport:
             c=LiveCoordinator(transport)
             if args.mode=='recover':c.recover();return
-            c.connect()
+            c.connect(reports=args.mode!='link')
+            if args.mode=='link':
+                first=now_us()
+                for cycle in range(1,int(args.duration*50)+1):
+                    wait_until(first+(cycle-1)*20000);c.sync()
+                    for b in IDS:
+                        d=decode_diag(c._rpc(DIAG,b));s=c.statuses[b]
+                        log.record(dict(mode='link',cycle=cycle,board=b,host_time_us=now_us(),
+                            spi_rtt_ms=max(x['spi_rtt_ms'] for x in c.metrics if x['board']==b),
+                            clock_uncertainty_us=c.clocks[b].uncertainty(now_us()),mcu_receive_time=s['rx_us'],
+                            mcu_diag=json.dumps(d),status='no_can_commands'))
+                    c.metrics.clear()
+                return
             if not args.without_imu:imu=ImuReader(args.imu_port)
+            time.sleep(.02) # allow the first real 10 ms report after REPORTS
             for _ in range(4):c.sync();c.sample();time.sleep(.012)
             if allowed or args.mode=='commission':
                 c.open();c.configure({b:sum(1<<j for j,i in enumerate(ids) if i in args.motors) for b,ids in IDS.items()})
@@ -87,19 +110,18 @@ def main(argv=None):
                     (output/'commission.json').write_text(json.dumps(c.latest,indent=2),encoding='utf-8')
                     for b in IDS:c._rpc(Op.DISARM,b)
                     return
-                first=c.arm(authorized=True)
+                # All setup is finished before ARM. Finally below owns every armed exit.
             else:first=now_us()+20000
             centers={i:c.latest[i]['q'] for i in MOTORS};previous=dict(centers)
-            if args.mode=='cpu':
-                for _ in range(args.cpu_workers):
-                    w=mp.get_context('spawn').Process(target=_burn,args=(stop,),daemon=True);w.start();workers.append(w)
             try:
+                if allowed:first=c.arm(authorized=True)
                 for cycle in range(1,int(args.duration*50)+1):
                     apply=first+(cycle-1)*20000;wait_until(apply-12000);start=now_us()
                     if last_start is not None and start-last_start>40000:raise TimeoutError('control cycle missed; no catch-up')
                     dt=(start-last_start)/1000 if last_start else None;last_start=start
                     c.sync();c.sample();obs=c.observation(imu)
-                    if allowed and cycle>1:
+                    observed_states={i:dict(s) for i,s in c.latest.items()}
+                    if allowed and cycle>4:
                         for i in args.motors:
                             if c.latest[i]['mode']!=2:raise RuntimeError(f'motor {i:x} not in running state')
                     targets=next_targets(args.mode,obs,centers,args.motors,(cycle-1)*.02,previous,args.amplitude)
@@ -109,13 +131,24 @@ def main(argv=None):
                         # Intentionally cease traffic; only MCU and device watchdogs act.
                         time.sleep(.15)
                         for b in IDS:c._rpc(Op.STATUS,b,allow_fault=True)
-                        raise RuntimeError('intentional watchdog test complete; inspect fault/stopped feedback')
+                        evidence={}
+                        for b in IDS:
+                            d=decode_diag(c._rpc(DIAG,b,allow_fault=True));evidence[b]=dict(status=c.statuses[b],diag=d)
+                            if c.statuses[b]['state']!=7 or not d['watchdogs'] or d['armed_mask']:
+                                raise RuntimeError('watchdog fault/stopped feedback not confirmed')
+                        (output/'injection.json').write_text(json.dumps(evidence,indent=2),encoding='utf-8')
+                        break
                     if allowed:
                         deadline=apply-1000
-                        if injected and args.mode=='expired':deadline=start-100
+                        if injected and args.mode=='expired':
+                            evidence=c.inject_expired(targets,cycle,apply)
+                            (output/'injection.json').write_text(json.dumps(evidence,indent=2),encoding='utf-8');break
                         c.submit(targets,cycle=cycle,apply_us=apply,deadline_us=deadline,
                                  drop_commit_board=0xb1 if injected and args.mode=='board-loss' else None)
-                        wait_until(apply+2500);c.confirm();previous=targets
+                        wait_until(apply+2000);c.confirm();previous=targets
+                        c.sample() # collect this action's actual CAN TX evidence
+                        for i in args.motors:
+                            if c.latest[i]['action_seq']!=c.confirmed_seq:raise RuntimeError('motor CAN TX sequence mismatch')
                     else:
                         for b in IDS:c.diags[b]=decode_diag(c._rpc(DIAG,b))
                     dispatch={b:c.to_host(b,c.diags[b]['dispatch_us']) for b in IDS} if allowed else {}
@@ -124,20 +157,28 @@ def main(argv=None):
                         s=c.statuses[b];d=c.diags[b];states={i:c.latest[i] for i in ids}
                         row=dict(mode=args.mode,cycle=cycle,board=b,host_time_us=now_us(),policy_cycle_dt_ms=dt,
                             observation_age_ms=obs['age_ns']/1e6,imu_timestamp=obs['imu']['reference_us'] if obs['imu'] else None,
-                            motor_feedback_timestamp=json.dumps({i:v['host_stamp_us'] for i,v in states.items()}),
+                            motor_feedback_timestamp=json.dumps({i:observed_states[i]['host_stamp_us'] for i in ids}),
                             spi_rtt_ms=max([x['spi_rtt_ms'] for x in c.metrics if x['board']==b] or [0]),
-                            mcu_receive_time=s['rx_us'],action_seq=c.action_seq,prepare_time=d['prepare_us'],commit_time=d['commit_us'],
-                            scheduled_apply_time=d['scheduled_us'],actual_dispatch_time=dispatch.get(b),
-                            can_enqueue_time=json.dumps({i:v['enqueue_us'] for i,v in states.items()}),
-                            can_tx_time=json.dumps({i:v['tx_us'] for i,v in states.items()}),
+                            mcu_receive_time=s['rx_us'],action_seq=c.action_seq,
+                            prepare_time=c.to_host(b,d['prepare_us']) if allowed else None,
+                            commit_time=c.to_host(b,d['commit_us']) if allowed else None,
+                            scheduled_apply_time=c.to_host(b,d['scheduled_us']) if allowed else None,actual_dispatch_time=dispatch.get(b),
+                            can_enqueue_time=json.dumps({i:c.to_host(b,v['enqueue_us']) for i,v in states.items() if allowed and i in args.motors}),
+                            can_tx_time=json.dumps({i:c.to_host(b,v['tx_us']) for i,v in states.items() if allowed and i in args.motors}),
                             last_confirmed_dispatch_seq=s['dispatched'] if allowed else None,dual_mcu_skew_us=skew,
                             deadline_miss_count=d['missed'],feedback_drop_count=d['feedback_drops'],watchdog_trigger_count=d['watchdogs'],
-                            motor_states=json.dumps(states),clock_uncertainty_us=c.clocks[b].uncertainty(now_us()),
+                            motor_states=json.dumps(states),observation_motor_states=json.dumps({i:observed_states[i] for i in ids}),
+                            mcu_diag=json.dumps(d),clock_uncertainty_us=c.clocks[b].uncertainty(now_us()),
                             status='confirmed_can_tx' if allowed else 'state_only')
                         log.record(row)
                     c.metrics.clear()
             finally:
-                if allowed:c.protect('operator test ended')
+                if allowed:
+                    try:stop_result=c.stop_and_verify()
+                    except Exception as exc:stop_result={'stopped_feedback_confirmed':False,'error':repr(exc)}
+                    (output/'stop.json').write_text(json.dumps(stop_result,indent=2),encoding='utf-8')
+                    if not stop_result['stopped_feedback_confirmed']:
+                        raise RuntimeError('STOP UNCONFIRMED: use independent emergency power cut')
     except BaseException as exc:
         failure=repr(exc)
         (output/'failure.json').write_text(json.dumps(dict(error=failure,cycle=locals().get('cycle'),
@@ -151,7 +192,7 @@ def main(argv=None):
         if imu:imu.close()
         health=log.close();(output/'log_health.json').write_text(json.dumps(health),encoding='utf-8')
         if (output/'cycles.csv').exists():
-            report=summarize(output/'cycles.csv');report['failure']=failure;report['log_health']=health
+            report=summarize(output/'cycles.csv');report['failure']=failure;report['log_health']=health;report['stop']=stop_result
             (output/'summary.json').write_text(json.dumps(report,indent=2),encoding='utf-8')
         print('Logs:',output)
 

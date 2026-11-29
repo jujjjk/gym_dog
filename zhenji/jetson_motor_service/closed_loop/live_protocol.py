@@ -5,7 +5,7 @@ from .protocol import Frame,Op,State,prepare
 
 LIVE=2
 SYNC,ARM,CONFIG,MOTOR,DIAG,PARAM,ESTOP,REPORTS,REPHASE=range(8,17)
-LIVE_CAPS=0x3e
+LIVE_CAPS=0x7e
 
 def frame(op,board,**kw):return Frame(op,board,flags=LIVE,**kw)
 

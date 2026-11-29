@@ -34,6 +34,17 @@ def _worker(connection,speed,gap_us):
         while True:
             command=connection.recv()
             if command is None:break
+            if isinstance(command,dict):
+                frames=command['frames'];previous=None;answers=[]
+                for board,data in frames:
+                    start=time.monotonic_ns();answer=bytes(devices[board].xfer2(list(data)));end=time.monotonic_ns()
+                    if previous is not None:answers.append((answer,*previous,end))
+                    previous=(start,end)
+                    time.sleep(gap_us/1e6)
+                board,data=frames[-1];f=Frame.unpack(data)
+                answer=bytes(devices[board].xfer2(list(frame(6,board,session=f.session,seq=f.seq).pack())))
+                answers.append((answer,*previous,time.monotonic_ns()))
+                time.sleep(gap_us/1e6);connection.send(('ok',answers));continue
             board,data,poll,sync_offset=command;d=devices[board]
             if sync_offset is not None:
                 from dataclasses import replace
@@ -78,11 +89,28 @@ class SpiProcess:
     def rpc(self,f,*,sync_offset=None):
         poll=frame(6,f.board,session=f.session,seq=f.seq).pack()
         raw,start,rx_end,finish=self.transfer(f.board,f.pack(),poll,sync_offset=sync_offset)
+        return self._decode(f,raw,start,rx_end,finish)
+
+    def _decode(self,f,raw,start,rx_end,finish):
         answer=Frame.unpack(raw)
         if answer.flags!=LIVE or answer.board!=f.board or answer.seq!=f.seq:
             self.failed=True;raise RuntimeError('SPI pipeline correlation failed')
         return answer,dict(host_tx_us=start/1000,host_rx_us=finish/1000,
                            spi_rtt_ms=(finish-start)/1e6,first_transfer_ms=(rx_end-start)/1e6)
+
+    def rpc_many(self,frames):
+        frames=tuple(frames)
+        if not frames or len(frames)>6 or len({f.board for f in frames})!=1:raise ValueError('one-board batch of 1..6 frames required')
+        if self.failed:raise RuntimeError('SPI fault latched')
+        try:
+            self.parent.send({'frames':[(f.board,f.pack()) for f in frames]})
+            if not self.parent.poll(self.timeout):raise TimeoutError('SPI batch deadline')
+            status,values=self.parent.recv()
+            if status!='ok':raise OSError(values)
+            if len(values)!=len(frames):raise RuntimeError('incomplete SPI batch')
+            return [self._decode(f,*value) for f,value in zip(frames,values)]
+        except Exception:
+            self.failed=True;raise
 
     def close(self):
         try:self.parent.send(None)

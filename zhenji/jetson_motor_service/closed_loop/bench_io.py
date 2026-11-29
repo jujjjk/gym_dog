@@ -8,7 +8,7 @@ FIELDS=('mode','cycle','board','host_time_us','policy_cycle_dt_ms','observation_
         'motor_feedback_timestamp','spi_rtt_ms','mcu_receive_time','action_seq','prepare_time','commit_time',
         'scheduled_apply_time','actual_dispatch_time','can_enqueue_time','can_tx_time','last_confirmed_dispatch_seq',
         'dual_mcu_skew_us','deadline_miss_count','feedback_drop_count','watchdog_trigger_count',
-        'motor_states','clock_uncertainty_us','status')
+        'motor_states','observation_motor_states','mcu_diag','clock_uncertainty_us','status')
 
 class CsvLog:
     def __init__(self,path):
@@ -55,10 +55,27 @@ def summarize(path):
     for key in columns:result['metrics'][key]=distribution([float(r[key]) for r in rows if r.get(key)])
     result['mcu_period_us']={};result['mcu_period_abs_error_us']={}
     for board in ('161','177'):
-        times=[float(r['actual_dispatch_time']) for r in rows if r['board']==board and r.get('actual_dispatch_time') and r['status']=='confirmed_can_tx']
-        dt=[b-a for a,b in zip(times,times[1:])]
+        selected=[r for r in rows if r['board']==board and r.get('mcu_diag') and r['status']=='confirmed_can_tx']
+        times=[json.loads(r['mcu_diag'])['dispatch_us'] for r in selected]
+        dt=[(b-a)&0xffffffff for a,b in zip(times,times[1:])]
         result['mcu_period_us'][board]=distribution(dt)
         result['mcu_period_abs_error_us'][board]=distribution([abs(x-20000) for x in dt])
+    confirmed=[r for r in rows if r['status']=='confirmed_can_tx']
+    result['effective_dispatch_hz']={}
+    for b in ('161','177'):
+        times=[float(r['actual_dispatch_time']) for r in confirmed if r['board']==b]
+        result['effective_dispatch_hz'][b]=(len(times)-1)*1e6/(times[-1]-times[0]) if len(times)>1 and times[-1]>times[0] else None
+    ages=[];latencies=[];lateness=[]
+    for r in confirmed:
+        d=json.loads(r['mcu_diag']);lateness.append((d['dispatch_us']-d['scheduled_us'])&0xffffffff)
+        enq=json.loads(r['can_enqueue_time']);tx=json.loads(r['can_tx_time'])
+        latencies.extend(tx[k]-v for k,v in enq.items() if k in tx)
+        states=json.loads(r['observation_motor_states'])
+        ages.extend((float(r['host_time_us'])-v['host_stamp_us'])/1000 for v in states.values())
+    result['metrics']['dispatch_lateness_us']=distribution(lateness)
+    result['metrics']['can_queue_to_tx_us']=distribution(latencies)
+    result['metrics']['motor_feedback_age_at_log_ms']=distribution(ages)
+    result['can_bus_utilization']=None # No bus-wide RX/TX bit counter; do not invent a percentage.
     result['deadline_miss_count']=sum(max([int(r['deadline_miss_count']) for r in rows if r['board']==b and r.get('deadline_miss_count')] or [0]) for b in ('161','177'))
     cycles=len(set(r['cycle'] for r in rows))
     result['board_deadline_miss_ratio']=result['deadline_miss_count']/(2*cycles) if cycles else None
