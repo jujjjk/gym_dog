@@ -137,7 +137,13 @@ def test_nops_do_not_feed_watchdog(library):
     for now in (30000,40000,50000):
         b.health(now);b.rpc(Frame(Op.STATUS,0xa1,1),now);b.tick(now)
     b.health(60000)
-    assert b.tick(60000)['fault']==9 and len(b.queued)==6
+    s=b.tick(60000)
+    assert s['state']==State.HOLD and s['missed']==2 and len(b.queued)==6
+    for now in (64000,64999):
+        b.health(now);b.rpc(Frame(Op.STATUS,0xa1,1),now)
+        assert b.tick(now)['state']==State.HOLD and len(b.queued)==6
+    b.health(65000)
+    assert b.tick(65000)['fault']==9 and len(b.queued)==6
 
 
 def test_expired_uncommitted_and_no_automatic_recovery(library):
