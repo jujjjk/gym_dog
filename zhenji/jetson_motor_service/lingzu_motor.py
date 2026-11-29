@@ -7,6 +7,7 @@ import time
 from dataclasses import dataclass, asdict
 
 import spidev
+from chain_diagnostics import trace
 
 
 MASTER_ID = 0xFD
@@ -228,6 +229,19 @@ class SPITransport:
                 self._close_dev(bus, dev)
 
     def _xfer_to_one(self, bus: int, dev: int, payload: bytes) -> bytes:
+        if not trace.enabled:
+            return self._xfer_to_one_impl(bus, dev, payload)
+        start_ns = time.monotonic_ns()
+        status = 'error'
+        try:
+            result = self._xfer_to_one_impl(bus, dev, payload)
+            status = 'host_transfer_complete'
+            return result
+        finally:
+            trace.record('spi', start_ns, board='%d.%d' % (bus, dev), status=status,
+                         detail='legacy_transfer_only;not_dispatch_ack')
+
+    def _xfer_to_one_impl(self, bus: int, dev: int, payload: bytes) -> bytes:
         if len(payload) != self.frame_len:
             raise ValueError(f"payload must be {self.frame_len} bytes")
 

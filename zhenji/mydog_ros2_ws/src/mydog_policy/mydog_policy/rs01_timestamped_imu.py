@@ -14,6 +14,7 @@ class FrameStampedVendor(YbImuSerial):
     def __init__(self, *args, **kwargs):
         self.frame_lock = threading.RLock()
         self.frame_stamps = {}
+        self.frame_monotonic_ns = {}
         self.frame_history = {}
         self.closed = threading.Event()
         super().__init__(*args, **kwargs)
@@ -26,6 +27,7 @@ class FrameStampedVendor(YbImuSerial):
                             self.FUNC_REPORT_IMU_QUAT,
                             self.FUNC_REPORT_IMU_EULER):
                 self.frame_stamps[ext_type] = time.time()
+                self.frame_monotonic_ns[ext_type] = time.monotonic_ns()
                 mono = time.monotonic()
                 if ext_type == self.FUNC_REPORT_IMU_RAW:
                     value = tuple(self.get_gyroscope_data())
@@ -94,6 +96,9 @@ class FrameStampedImu(ImuSerialInterface):
                               0 <= time.time() - min(stamps) <= .080 and
                               max(stamps) - min(stamps) <= .060)
             snapshot.frame_receive_wall = tuple(stamps)
+            # Receiver timestamps only; the sensor does not expose acquisition time.
+            snapshot.frame_receive_monotonic_ns = tuple(
+                getattr(self.imu, 'frame_monotonic_ns', {}).get(k, 0) for k in kinds)
             snapshot = self._finish_snapshot(snapshot)
             snapshot.acquisition_timestamp = None
             snapshot.acquisition_sync_verified = False

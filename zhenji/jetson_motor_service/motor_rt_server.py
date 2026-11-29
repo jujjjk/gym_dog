@@ -6,6 +6,7 @@ import os
 import socket
 import threading
 import time
+from chain_diagnostics import trace
 
 from motor_rt_protocol import (
     COMMAND_ENTRY,
@@ -134,6 +135,17 @@ class MotorRtServer:
                 pass
 
     def _dispatch(self, header, commands):
+        if not trace.enabled:
+            return self._dispatch_impl(header, commands)
+        start_ns = time.monotonic_ns()
+        with trace.request(header['sequence']):
+            try:
+                return self._dispatch_impl(header, commands)
+            finally:
+                trace.record('rt_request', start_ns,
+                             detail='opcode=%d;response_status_in_binary_reply' % header['opcode'])
+
+    def _dispatch_impl(self, header, commands):
         status = STATUS_OK
         timing = {}
         try:
@@ -163,6 +175,11 @@ class MotorRtServer:
             print(f"[RT_SOCKET] request failed: {exc}")
 
         state = self.get_state()
+        if trace.enabled:
+            trace.record('rt_result', time.monotonic_ns(),
+                         status='ok' if status == STATUS_OK else 'rejected_or_io_error',
+                         age_us=float(state['cache_age_ms'])*1000.,
+                         detail='status=%d;legacy_not_dispatch_ack' % status)
         return pack_response(
             status=status,
             flags=state["flags"],
