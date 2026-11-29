@@ -1,0 +1,158 @@
+"""Operator-run unloaded motor tests. Default state mode never enables motion."""
+import argparse,json,math,os,signal,threading,time
+from pathlib import Path
+from .protocol import IDS,Op
+from .live_protocol import DIAG,decode_diag
+from .hardware import SpiProcess
+from .live import LiveCoordinator,now_us
+from .bench_io import CsvLog,ImuReader,summarize
+
+MOTORS=tuple(i for ids in IDS.values() for i in ids)
+
+def wait_until(t):
+    while True:
+        remaining=t-now_us()
+        if remaining<=0:return
+        time.sleep(remaining/1e6) # absolute target recomputed; no relative accumulation
+
+def next_targets(mode,observed,centers,selected,t,previous,amplitude=.02):
+    """One frame from CURRENT measured q; no precomputed trajectory buffer."""
+    target={i:centers[i] for i in MOTORS}
+    for i in selected:
+        desired=centers[i]+(amplitude if mode=='step' and t>=.5 else
+                           amplitude*math.sin(2*math.pi*.2*t) if mode!='step' else 0.)
+        if mode in ('closed-loop','delay','cpu','disconnect','expired','board-loss','watchdog'):
+            q=observed['values'][str(i)][0]
+            desired=q+max(-.003,min(.003,.2*(desired-q)))
+        target[i]=max(previous[i]-.003,min(previous[i]+.003,desired))
+        target[i]=max(centers[i]-.10,min(centers[i]+.10,target[i]))
+    return target
+
+def authorization(args):
+    if args.mode in ('state','recover','commission'):return False
+    if not args.enable_motion:raise PermissionError('motion requires --enable-motion')
+    if not args.qualification:raise PermissionError('motion requires a signed-off qualification JSON')
+    q=json.loads(Path(args.qualification).read_text())
+    required=('unloaded','external_estop_verified','type4_stop_verified','motor_timeout_verified','spi_recovery_verified')
+    if any(q.get(k) is not True for k in required) or not q.get('operator') or not q.get('date'):
+        raise PermissionError('incomplete现场 qualification; first perform state/stop/watchdog acceptance')
+    boards={b for b,ids in IDS.items() if any(i in ids for i in args.motors)}
+    if len(boards)>1 and not (q.get('mechanically_independent_motors') is True and q.get('common_power_cut_verified') is True):
+        raise PermissionError('dual-board motion requires independent unloaded motors and verified common power cut')
+    return True
+
+def parser():
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--mode',choices=('state','recover','commission','step','sine','multi','closed-loop','delay','cpu','disconnect','expired','board-loss','watchdog'),default='state')
+    p.add_argument('--motors',type=lambda x:int(x,0),nargs='+',default=[0x11])
+    p.add_argument('--enable-motion',action='store_true');p.add_argument('--qualification')
+    p.add_argument('--duration',type=float,default=10);p.add_argument('--amplitude',type=float,default=.02)
+    p.add_argument('--speed-hz',type=int,default=10_000_000);p.add_argument('--gap-us',type=int,default=80)
+    p.add_argument('--output',default='./bench_logs');p.add_argument('--imu-port',default='/dev/myimu')
+    p.add_argument('--without-imu',action='store_true',help='motor-only bench; IMU fields remain unavailable')
+    p.add_argument('--inject-delay-ms',type=float,default=15);p.add_argument('--inject-cycle',type=int,default=100)
+    p.add_argument('--cpu-workers',type=int,default=2)
+    p.add_argument('--analyze',help='analyze an existing cycles.csv without opening hardware')
+    return p
+
+def _burn(stop):
+    x=1
+    while not stop.is_set():
+        for _ in range(10000):x=(x*1664525+1013904223)&0xffffffff
+
+def main(argv=None):
+    args=parser().parse_args(argv)
+    if args.analyze:print(json.dumps(summarize(args.analyze),indent=2));return
+    if not set(args.motors)<=set(MOTORS) or len(set(args.motors))!=len(args.motors):raise ValueError('motor IDs')
+    if args.mode in ('step','sine') and len(args.motors)!=1:raise ValueError('single motor mode')
+    if not 0<args.amplitude<=.05 or not 0<args.duration<=600 or not 0<=args.inject_delay_ms<=200 or not 0<=args.cpu_workers<=8:
+        raise ValueError('bench bounds')
+    allowed=authorization(args)
+    output=Path(args.output)/time.strftime('%Y%m%d_%H%M%S');output.mkdir(parents=True,exist_ok=False)
+    (output/'run.json').write_text(json.dumps(vars(args),indent=2),encoding='utf-8')
+    log=CsvLog(output/'cycles.csv');imu=None;c=None;failure=None;last_start=None;workers=[]
+    import multiprocessing as mp
+    stop=mp.get_context('spawn').Event()
+    try:
+        with SpiProcess(speed_hz=args.speed_hz,gap_us=args.gap_us) as transport:
+            c=LiveCoordinator(transport)
+            if args.mode=='recover':c.recover();return
+            c.connect()
+            if not args.without_imu:imu=ImuReader(args.imu_port)
+            for _ in range(4):c.sync();c.sample();time.sleep(.012)
+            if allowed or args.mode=='commission':
+                c.open();c.configure({b:sum(1<<j for j,i in enumerate(ids) if i in args.motors) for b,ids in IDS.items()})
+                for _ in range(3):c.sync();c.sample();time.sleep(.012)
+                if args.mode=='commission':
+                    (output/'commission.json').write_text(json.dumps(c.latest,indent=2),encoding='utf-8')
+                    for b in IDS:c._rpc(Op.DISARM,b)
+                    return
+                first=c.arm(authorized=True)
+            else:first=now_us()+20000
+            centers={i:c.latest[i]['q'] for i in MOTORS};previous=dict(centers)
+            if args.mode=='cpu':
+                for _ in range(args.cpu_workers):
+                    w=mp.get_context('spawn').Process(target=_burn,args=(stop,),daemon=True);w.start();workers.append(w)
+            try:
+                for cycle in range(1,int(args.duration*50)+1):
+                    apply=first+(cycle-1)*20000;wait_until(apply-12000);start=now_us()
+                    if last_start is not None and start-last_start>40000:raise TimeoutError('control cycle missed; no catch-up')
+                    dt=(start-last_start)/1000 if last_start else None;last_start=start
+                    c.sync();c.sample();obs=c.observation(imu)
+                    if allowed and cycle>1:
+                        for i in args.motors:
+                            if c.latest[i]['mode']!=2:raise RuntimeError(f'motor {i:x} not in running state')
+                    targets=next_targets(args.mode,obs,centers,args.motors,(cycle-1)*.02,previous,args.amplitude)
+                    injected=cycle==args.inject_cycle
+                    if injected and args.mode=='delay':time.sleep(args.inject_delay_ms/1000)
+                    if injected and args.mode in ('disconnect','watchdog'):
+                        # Intentionally cease traffic; only MCU and device watchdogs act.
+                        time.sleep(.15)
+                        for b in IDS:c._rpc(Op.STATUS,b,allow_fault=True)
+                        raise RuntimeError('intentional watchdog test complete; inspect fault/stopped feedback')
+                    if allowed:
+                        deadline=apply-1000
+                        if injected and args.mode=='expired':deadline=start-100
+                        c.submit(targets,cycle=cycle,apply_us=apply,deadline_us=deadline,
+                                 drop_commit_board=0xb1 if injected and args.mode=='board-loss' else None)
+                        wait_until(apply+2500);c.confirm();previous=targets
+                    else:
+                        for b in IDS:c.diags[b]=decode_diag(c._rpc(DIAG,b))
+                    dispatch={b:c.to_host(b,c.diags[b]['dispatch_us']) for b in IDS} if allowed else {}
+                    skew=abs(dispatch[0xa1]-dispatch[0xb1]) if allowed else None
+                    for b,ids in IDS.items():
+                        s=c.statuses[b];d=c.diags[b];states={i:c.latest[i] for i in ids}
+                        row=dict(mode=args.mode,cycle=cycle,board=b,host_time_us=now_us(),policy_cycle_dt_ms=dt,
+                            observation_age_ms=obs['age_ns']/1e6,imu_timestamp=obs['imu']['reference_us'] if obs['imu'] else None,
+                            motor_feedback_timestamp=json.dumps({i:v['host_stamp_us'] for i,v in states.items()}),
+                            spi_rtt_ms=max([x['spi_rtt_ms'] for x in c.metrics if x['board']==b] or [0]),
+                            mcu_receive_time=s['rx_us'],action_seq=c.action_seq,prepare_time=d['prepare_us'],commit_time=d['commit_us'],
+                            scheduled_apply_time=d['scheduled_us'],actual_dispatch_time=dispatch.get(b),
+                            can_enqueue_time=json.dumps({i:v['enqueue_us'] for i,v in states.items()}),
+                            can_tx_time=json.dumps({i:v['tx_us'] for i,v in states.items()}),
+                            last_confirmed_dispatch_seq=s['dispatched'] if allowed else None,dual_mcu_skew_us=skew,
+                            deadline_miss_count=d['missed'],feedback_drop_count=d['feedback_drops'],watchdog_trigger_count=d['watchdogs'],
+                            motor_states=json.dumps(states),clock_uncertainty_us=c.clocks[b].uncertainty(now_us()),
+                            status='confirmed_can_tx' if allowed else 'state_only')
+                        log.record(row)
+                    c.metrics.clear()
+            finally:
+                if allowed:c.protect('operator test ended')
+    except BaseException as exc:
+        failure=repr(exc)
+        (output/'failure.json').write_text(json.dumps(dict(error=failure,cycle=locals().get('cycle'),
+           uncertain=c.uncertain if c else None,statuses=c.statuses if c else {},diagnostics=c.diags if c else {}),indent=2),encoding='utf-8')
+        raise
+    finally:
+        stop.set()
+        for w in workers:w.join(.2)
+        for w in workers:
+            if w.is_alive():w.terminate()
+        if imu:imu.close()
+        health=log.close();(output/'log_health.json').write_text(json.dumps(health),encoding='utf-8')
+        if (output/'cycles.csv').exists():
+            report=summarize(output/'cycles.csv');report['failure']=failure;report['log_health']=health
+            (output/'summary.json').write_text(json.dumps(report,indent=2),encoding='utf-8')
+        print('Logs:',output)
+
+if __name__=='__main__':main()

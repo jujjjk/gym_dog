@@ -1,0 +1,86 @@
+"""Real-mode core/protocol tests with no SPI or motor access."""
+import ctypes as C
+import json,struct
+from dataclasses import replace
+import pytest
+from closed_loop.native import NativeBoard
+from closed_loop.protocol import Op,State,IDS,motion_payload
+from closed_loop.live_protocol import frame,live_prepare,decode_status,decode_motor,decode_diag
+from closed_loop.bench import parser,authorization,next_targets,MOTORS
+from closed_loop.live import unwrap_near
+
+def board(library,mask=1,arm=True):
+    b=NativeBoard(library,0xa1,123)
+    b.lib.cl_live_mode.argtypes=[C.c_void_p];b.lib.cl_live_mode(b.context)
+    b.lib.cl_live_arm.argtypes=[C.c_void_p,C.c_uint16,C.POINTER(C.c_float)]
+    b.health(0)
+    assert b.receive(frame(Op.OPEN,b.board,session=1,cycle=1,apply_us=20000,payload=struct.pack('<Q',123)).pack(),0)==0
+    if arm:assert b.lib.cl_live_arm(b.context,mask,(C.c_float*6)(*([0]*6)))==0
+    return b
+
+def stage(b,q=.02,kp=3.,v=0.,tq=0.,kd=.15):
+    p=motion_payload(b.board,[(i,tq,q,v,kp,kd) for i in IDS[b.board]])
+    fs=live_prepare(b.board,1,1,1,20000,19000,p)
+    errors=[b.receive(f.pack(),1000) for f in fs]
+    return fs,errors
+
+def tick(b,t):
+    b._tick_entries=0;b.lib.cl_tick(b.context,t,b._callback,None)
+    return decode_status(b.snapshot(t))
+
+def test_live_requires_arm_and_no_immediate_dispatch(library):
+    b=board(library,arm=False);_,errors=stage(b)
+    assert any(errors) and not b.queued
+    b=board(library);fs,errors=stage(b);assert not any(errors) and not b.queued
+    f=replace(fs[0],op=Op.COMMIT,part=0,parts=0,payload=b'')
+    assert b.receive(f.pack(),1000)==0 and not b.queued
+    assert tick(b,19999)['dispatched']==0
+    s=tick(b,20000)
+    assert s['dispatched']==1 and s['enqueue_mask']==1 and s['tx_mask']==0 and len(b.queued)==1
+
+@pytest.mark.parametrize('kw',[{'q':.151},{'kp':5.1},{'v':.3},{'tq':.6},{'kd':.6}])
+def test_live_firmware_bounds_reject_before_can(library,kw):
+    b=board(library);_,errors=stage(b,**kw)
+    assert any(errors) and tick(b,20000)['state']==State.FAULT and not b.queued
+
+def test_mask_zero_never_queues_and_live_flags_do_not_downgrade(library):
+    b=board(library,mask=0);fs,e=stage(b);assert not any(e)
+    b.receive(replace(fs[0],op=Op.COMMIT,part=0,parts=0,payload=b'').pack(),1000)
+    s=tick(b,20000);assert s['dispatched']==1 and s['enqueue_mask']==0 and not b.queued
+    assert b.receive(replace(fs[0],flags=1).pack(),21000)!=0
+
+def test_live_motor_and_diagnostic_layouts():
+    p=struct.pack('<BBBBIIffffIIIIIHH',17,1,0,2,5,1000,.2,.3,.4,25.,900,950,4,500,2000,0x7028,1)
+    s=decode_motor(frame(0x8b,0xa1,payload=p))
+    assert s['id']==17 and s['param_index']==0x7028 and s['action_seq']==4 and s['q']==pytest.approx(.2)
+    d=decode_diag(frame(0x8c,0xa1,payload=struct.pack('<8IHH4I',*range(14))))
+    assert d['watchdogs']==5 and d['armed_mask']==8 and d['missed']==13
+    with pytest.raises(ValueError):decode_motor(replace(frame(0x8b,0xa1,payload=p),flags=1))
+
+def test_default_and_explicit_authorization(tmp_path):
+    a=parser().parse_args([]);assert a.mode=='state' and not authorization(a)
+    a=parser().parse_args(['--mode','step'])
+    with pytest.raises(PermissionError):authorization(a)
+    a.enable_motion=True
+    with pytest.raises(PermissionError):authorization(a)
+    path=tmp_path/'qualification.json';a.qualification=str(path)
+    q=dict(unloaded=True,external_estop_verified=True,type4_stop_verified=True,motor_timeout_verified=True,
+           spi_recovery_verified=True,operator='fixture',date='test')
+    path.write_text(json.dumps(q));assert authorization(a)
+    a.motors=[0x11,0x31]
+    with pytest.raises(PermissionError):authorization(a)
+    q.update(mechanically_independent_motors=True,common_power_cut_verified=True)
+    path.write_text(json.dumps(q));assert authorization(a)
+
+def test_closed_loop_next_frame_depends_on_actual_q():
+    centers={i:0. for i in MOTORS};previous=dict(centers)
+    a={'values':{str(i):(0.,0.) for i in MOTORS}}
+    b={'values':{str(i):(.01,0.) for i in MOTORS}}
+    x=next_targets('closed-loop',a,centers,[17],0.,previous)
+    y=next_targets('closed-loop',b,centers,[17],0.,previous)
+    assert x[17]!=y[17] and abs(y[17]-previous[17])<=.003
+    assert all(y[i]==0 for i in MOTORS if i!=17)
+
+def test_timestamp_wrap_mapping_is_not_wall_clock():
+    assert unwrap_near(10,2**32-10)==2**32+10
+    assert unwrap_near(2**32-20,2**32+10)==2**32-20

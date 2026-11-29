@@ -203,6 +203,8 @@ class SPITransport:
         spi.max_speed_hz = self.max_speed_hz
 
     def _open_dev(self, bus: int, dev: int):
+        from spi_owner import claim
+        claim()
         key = (int(bus), int(dev))
         old = self.spi_devs.get(key)
         if old is not None:

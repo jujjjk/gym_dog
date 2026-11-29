@@ -1,0 +1,196 @@
+"""Real-device coordinator, one pending action, fresh feedback before every action."""
+import math
+import struct
+import time
+from .protocol import Op,State,IDS,motion_payload
+from .live_protocol import (frame,live_prepare,decode_status,decode_motor,decode_diag,
+                            SYNC,ARM,CONFIG,MOTOR,DIAG,PARAM,ESTOP,REPORTS,REPHASE,LIVE_CAPS)
+from .timing import ClockMapper,Unwrap32
+from .observation import Observations
+
+def now_us():return time.monotonic_ns()/1000
+
+def unwrap_near(tick,reference):
+    return reference+((tick-int(reference)+2**31)%2**32-2**31)
+
+class LiveCoordinator:
+    def __init__(self,transport,*,clock=now_us):
+        self.transport=transport;self.now=clock;self.session=time.time_ns()
+        self.mappers={b:ClockMapper(max_error_us=220) for b in IDS}
+        self.unwrap={b:Unwrap32() for b in IDS};self.boot={};self.clocks={}
+        self.statuses={};self.diags={};self.latest={};self.rpc_seq=1000000;self.action_seq=0
+        self.pending=None;self.fault=None;self.uncertain=False;self.masks={b:0 for b in IDS}
+        self.histories=Observations([str(i) for ids in IDS.values() for i in ids])
+        self.histories.reset(self.session);self.last_counts={};self.metrics=[]
+
+    def _rpc(self,op,board,*,allow_fault=False,sync_offset=None,**kw):
+        if 'seq' not in kw:self.rpc_seq=(self.rpc_seq+1)&0xffffffff;kw['seq']=self.rpc_seq
+        kw.setdefault('session',self.session if board in self.statuses and self.statuses[board]['session'] else 0)
+        f=frame(op,board,**kw)
+        answer,timing=self.transport.rpc(f,sync_offset=sync_offset)
+        if answer.session not in (0,self.session):raise RuntimeError('foreign session; explicit stop/recovery needed')
+        if answer.op==0x86:
+            s=decode_status(answer)
+            if s['capabilities']&6!=6:raise RuntimeError('real bench firmware required')
+            if board in self.boot and s['boot']!=self.boot[board]:raise RuntimeError('MCU reboot; action outcome unknown')
+            if not s['boot']:raise RuntimeError('MCU RNG/boot nonce unavailable')
+            self.boot[board]=s['boot'];self.statuses[board]=s
+            if not allow_fault and (s['fault'] or s['state']==State.FAULT):raise RuntimeError(f'MCU {board:x} fault {s["fault"]}')
+        elif answer.op != (op|0x80):raise RuntimeError('wrong pipeline reply type')
+        if board in self.boot:
+            rx=self.unwrap[board].update(answer.apply_us,self.boot[board])
+            tx=unwrap_near(answer.deadline_us,rx)
+            self.mappers[board].observe(timing['host_tx_us'],rx,tx,timing['host_rx_us'],self.boot[board])
+        self.metrics.append(dict(board=board,op=op,**timing))
+        if len(self.metrics)>128:self.metrics=self.metrics[-128:]
+        return answer
+
+    def connect(self):
+        # No auto recovery of a previous live session: require explicit operator stop.
+        for _ in range(6):
+            for b in IDS:
+                self._rpc(Op.HELLO,b,session=0)
+                if self.statuses[b]['state']!=State.DISARMED:raise RuntimeError('MCU is not DISARMED; run explicit recover')
+        self.sync(repeats=4)
+        for b in IDS:self._rpc(REPORTS,b,session=0)
+
+    def sync(self,repeats=1):
+        for _ in range(repeats):
+            for b in IDS:
+                self._rpc(Op.STATUS,b)
+                clock=self.mappers[b].estimate(self.now());self.clocks[b]=clock
+                error=math.ceil(clock.uncertainty(self.now()))
+                if error>220:raise RuntimeError('clock bound >220 us; no motion allowed')
+                self._rpc(SYNC,b,payload=struct.pack('<QI',self.boot[b],error),sync_offset=clock.offset_us)
+                self.clocks[b]=self.mappers[b].estimate(self.now())
+
+    def to_host(self,b,tick):
+        c=self.clocks[b];reference=self.unwrap[b].value
+        return unwrap_near(tick,reference)-c.offset_us
+
+    def sample(self):
+        for b,ids in IDS.items():
+            for slot,motor in enumerate(ids):
+                f=self._rpc(MOTOR,b,part=slot);s=decode_motor(f)
+                if s['id']!=motor:raise RuntimeError('feedback motor mapping mismatch')
+                c=self.clocks[b];error=c.uncertainty(self.now())
+                stamp=self.to_host(b,s['stamp_us']);s['host_stamp_us']=stamp
+                if not s['valid'] or s['fault'] or not 0<=self.now()-stamp<=60000:
+                    raise RuntimeError(f'motor {motor:x}: invalid/stale feedback')
+                if not all(math.isfinite(s[k]) for k in ('q','dq','torque')):raise RuntimeError('nonfinite feedback')
+                if s['count']!=self.last_counts.get(motor):
+                    self.histories.append(str(motor),round(stamp*1000),(s['q'],s['dq']),session=self.session,
+                                          uncertainty_ns=round(error*1000))
+                    self.last_counts[motor]=s['count']
+                self.latest[motor]=s
+        return self.latest
+
+    def observation(self,imu=None):
+        # Bracketed receive-time interpolation, never future extrapolation.
+        stamps=[s['host_stamp_us'] for s in self.latest.values()]
+        if len(stamps)!=12:raise RuntimeError('all 12 feedback channels required')
+        reference=min(stamps)
+        imu_data=None
+        if imu is not None:
+            imu_data=imu.at(reference,self.now())
+            reference=min(reference,imu_data['reference_us'])
+            imu_data=imu.at(reference,self.now())
+        aligned=self.histories.at(round(reference*1000),round(self.now()*1000))
+        aligned['imu']=imu_data
+        return aligned
+
+    def open(self):
+        self.sync();first=self.now()+80000
+        for b in IDS:
+            self._rpc(Op.OPEN,b,session=self.session,cycle=1,apply_us=self.clocks[b].board_time(first),
+                      payload=struct.pack('<Q',self.boot[b]))
+
+    def configure(self,masks):
+        self.masks=dict(masks)
+        for b in IDS:
+            for i in range(6):
+                if not masks[b]&(1<<i):continue
+                for stage in range(5):
+                    self.sync()
+                    self._rpc(CONFIG,b,payload=struct.pack('<BBHI',i,stage,0,0))
+                    if stage in (0,1):time.sleep(.012)
+                    if stage in (2,3):
+                        index=0x700b if stage==2 else 0x7028
+                        expected=0x3f000000 if stage==2 else 2000
+                        self._rpc(PARAM,b,payload=struct.pack('<BBHI',i,0,index,0))
+                        expiry=self.now()+50000
+                        while True:
+                            time.sleep(.002)
+                            s=decode_motor(self._rpc(MOTOR,b,part=i))
+                            if s['param_index']==index and s['param_raw']==expected:break
+                            if self.now()>expiry:raise RuntimeError('torque/watchdog readback missing')
+        self.sync()
+
+    def arm(self,*,authorized=False):
+        if not authorized:raise PermissionError('explicit unloaded motion authorization required')
+        self.sample();self.sync();first=self.now()+25000
+        try:
+            for b in IDS:
+                self._rpc(REPHASE,b,apply_us=self.clocks[b].board_time(first))
+                self._rpc(ARM,b,payload=struct.pack('<HBB',self.masks[b],0xa5,0x5a))
+        except BaseException:
+            self.protect('partial ARM or interrupted authorization');raise
+        self.epoch=first-20000
+        return first
+
+    def submit(self,targets,*,cycle,apply_us,deadline_us,drop_commit_board=None):
+        if self.fault or self.pending is not None:raise RuntimeError('fault or unresolved action')
+        if self.now()>=deadline_us:raise TimeoutError('missed prepare budget')
+        self.action_seq=(self.action_seq+1)&0xffffffff;seq=self.action_seq;self.pending=seq
+        prepared={}
+        try:
+            for b,ids in IDS.items():
+                c=self.clocks[b]
+                if c.uncertainty(apply_us)>250:raise RuntimeError('target clock error >250 us')
+                payload=motion_payload(b,[(i,0.,targets[i],0.,3.,.15) for i in ids])
+                frames=live_prepare(b,self.session,seq,cycle,c.board_time(apply_us),c.board_time(deadline_us),payload)
+                for f in frames:
+                    if self.now()>=deadline_us:raise TimeoutError('prepare late')
+                    answer,_=self.transport.rpc(f);s=decode_status(answer)
+                    if s['fault'] or s['boot']!=self.boot[b] or s['session']!=self.session:raise RuntimeError('prepare rejected')
+                if s['state']!=State.PREPARED or s['prepared']!=seq or s['digest']!=f.digest:raise RuntimeError('PREPARE mismatch')
+                prepared[b]=f
+            self.uncertain=True
+            for b,f in prepared.items():
+                if b==drop_commit_board:continue # explicit fault-injection mode only
+                if self.now()>=deadline_us:raise TimeoutError('commit late')
+                s=decode_status(self._rpc(Op.COMMIT,b,seq=seq,cycle=cycle,apply_us=f.apply_us,
+                                         deadline_us=f.deadline_us,digest=f.digest))
+                if s['committed']!=seq or s['state']!=State.COMMITTED:raise RuntimeError('COMMIT mismatch')
+            return seq
+        except Exception as exc:
+            self.protect(str(exc));raise
+
+    def confirm(self):
+        if self.pending is None:raise RuntimeError('no pending action')
+        try:
+            for b in IDS:
+                s=decode_status(self._rpc(Op.STATUS,b))
+                d=decode_diag(self._rpc(DIAG,b));self.diags[b]=d
+                if s['dispatched']!=self.pending or s['enqueue_mask']!=self.masks[b] or s['tx_mask']!=self.masks[b] or s['state']!=State.ACTIVE:
+                    raise RuntimeError('dual dispatch/TX evidence incomplete')
+            self.pending=None;self.uncertain=False
+        except Exception as exc:self.protect(str(exc));raise
+
+    def protect(self,reason):
+        self.fault=reason
+        for b in IDS:
+            try:self._rpc(ESTOP,b,allow_fault=True)
+            except Exception:pass # Absence of reply is not evidence of stopping.
+
+    def recover(self):
+        for b in IDS:
+            f,_=self.transport.rpc(frame(Op.HELLO,b));s=decode_status(f)
+            self.session=s['session'];self.boot[b]=s['boot'];self.statuses[b]=s
+            self._rpc(ESTOP,b,allow_fault=True)
+        time.sleep(.15)
+        for b in IDS:
+            # MCU refuses DISARM until its selected motors report stopped.
+            self._rpc(Op.DISARM,b,session=self.statuses[b]['session'],allow_fault=True)
+            s=decode_status(self._rpc(Op.HELLO,b,session=0,allow_fault=True))
+            if s['state']!=State.DISARMED:raise RuntimeError('stop not confirmed; use external emergency stop')
