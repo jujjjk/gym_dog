@@ -1,0 +1,14 @@
+[Unit]
+Description=LZC2 LIVE motor control debug and telemetry dashboard
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/jetson/lzc2_bench
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/usr/bin/python3 -m uvicorn closed_loop.web_app:app --host 0.0.0.0 --port 8000
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

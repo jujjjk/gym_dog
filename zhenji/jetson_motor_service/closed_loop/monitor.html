@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>LZC2 · 电机状态</title><style>
+:root{color-scheme:dark;font-family:system-ui,"Microsoft YaHei",sans-serif;background:#0c1420;color:#e5edf8}*{box-sizing:border-box}body{max-width:1380px;margin:auto;padding:32px 24px}h1{font-size:28px;margin:8px 0}header{display:flex;justify-content:space-between;align-items:center;gap:20px}.eyebrow{color:#64d9ce;font-size:12px;letter-spacing:2px}p{color:#9dafc5;line-height:1.7;font-size:14px}.pill{padding:7px 12px;background:#193b36;color:#81e4bc;border-radius:20px;font-size:13px}.summary{display:flex;gap:24px;flex-wrap:wrap;padding:18px 0;border-bottom:1px solid #29364a}.summary strong{font-size:24px;margin-right:8px}.summary span{color:#9dafc5;font-size:13px}#alert{padding:12px 16px;background:#382f1d;border:1px solid #6b5424;border-radius:10px;line-height:1.7;color:#ffd38c;margin:20px 0}.boards{display:grid;grid-template-columns:1fr 1fr;gap:20px}.board-head{display:flex;align-items:center;justify-content:space-between;margin:24px 0 12px}.board-head h2{margin:0;font-size:19px}.board-detail{font-size:12px;color:#a1b3ca;line-height:1.8;margin-bottom:12px}.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}.card{border:1px solid #2a3a50;background:#142132;border-radius:12px;padding:16px;min-width:0}.card.bad{border-color:#805632}.card-top{display:flex;justify-content:space-between;gap:6px;align-items:center}.id{font-weight:650;font-size:18px}.status{font-size:11px;color:#7de2b6}.bad .status{color:#ffbe7a}.angle{font-size:29px;font-variant-numeric:tabular-nums;margin:18px 0 4px}.unit{font-size:12px;color:#9dafc5}.secondary{font-size:12px;color:#8eabc9;margin-bottom:16px}.row{display:flex;justify-content:space-between;font-size:12px;margin-top:10px;color:#9dafc5}.value{color:#e5edf8;font-variant-numeric:tabular-nums}.footer{margin-top:26px;border-top:1px solid #29364a;padding-top:16px;font-size:12px;color:#9dafc5;line-height:1.8}@media(max-width:1100px){.boards{grid-template-columns:1fr}}@media(max-width:560px){body{padding:20px 14px}.grid{grid-template-columns:repeat(2,1fr)}header{align-items:flex-start}.pill{white-space:nowrap}.summary{gap:12px}.card{padding:12px}.angle{font-size:24px}}
+</style></head><body>
+<header><div><div class="eyebrow">LZC2 / LIVE TELEMETRY</div><h1>电机状态监视</h1><p>双板 · 12 电机 · 实时反馈</p></div><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><a href="/" style="padding:7px 14px;background:#2563eb;color:#fff;border-radius:20px;font-size:13px;text-decoration:none;font-weight:600">多关节调试页 (/)</a><button id="btnRecover" type="button" style="padding:7px 14px;background:#263952;color:#e5edf8;border:1px solid #3c5473;border-radius:20px;font-size:13px;cursor:pointer">清错 / 重发主动上报</button><span class="pill" id="modePill">LZC2 LIVE</span></div></header>
+<div class="summary"><div><strong id="online">—</strong><span>/ 12 反馈有效</span></div><div><strong id="age">—</strong><span>ms 页面缓存年龄</span></div><div><strong id="cycles">—</strong><span>采集轮次</span></div><div><span id="updated">等待连接…</span></div></div>
+<div id="alert">正在读取双板状态…</div><main class="boards" id="boards"></main>
+<div class="footer">采集约 10Hz，页面约 2.5Hz 刷新。角度为电机原始反馈，不代表经过关节映射的策略观测。反馈年龄使用各 MCU 本地时间，未冒充同步后的观测年龄。<br>此页面只读取状态并在未使能、无控制会话时请求主动反馈，不清除故障、不使能电机、不发送目标。运行闭环测试前须停止监视服务，释放 SPI。</div>
+<script>
+const ids={A:['11','12','13','21','22','23'],B:['31','32','33','41','42','43']};
+const names=['未使能','就绪','准备中','已准备','已提交','执行中','保持','故障'];
+const boards=document.getElementById('boards');
+for(const [b,list] of Object.entries(ids)){
+ const section=document.createElement('section');
+ section.innerHTML=`<div class="board-head"><h2>${b} 板</h2><span class="unit" id="b${b}">等待连接</span></div><div class="board-detail" id="d${b}">—</div><div class="grid">${list.map(id=>`<article class="card" id="m${id}"><div class="card-top"><span class="id">0x${id}</span><span class="status">等待反馈</span></div><div class="angle">— <span class="unit">rad</span></div><div class="secondary">— °</div>${['速度','扭矩','温度','反馈年龄','反馈计数','状态 / 故障'].map(x=>`<div class="row"><span>${x}</span><span class="value">—</span></div>`).join('')}</article>`).join('')}</div>`;
+ boards.append(section);
+}
+function num(v,d=2){return typeof v==='number'&&Number.isFinite(v)?v.toFixed(d):'—'}
+function render(s){
+ const motors=s.motors||{};let good=0;
+ for(const [b,list] of Object.entries(ids)){
+  const board=s.boards[b];document.getElementById('b'+b).textContent=board?(names[board.state]||'未知状态'):'无数据';
+  document.getElementById('d'+b).textContent=board?`时钟${board.clock_locked?'已锁定':'未锁定'} · 故障码 ${board.fault} · SPI 累计错误 ${board.spi_errors} · 使能掩码 ${board.armed_mask}`:'等待双板应答';
+  for(const id of list){
+   const m=motors['0x'+id],card=document.getElementById('m'+id),ok=!!m?.online&&!s.stale;if(ok)good++;
+   card.classList.toggle('bad',!ok);card.querySelector('.status').textContent=s.stale?'数据过期':!m?.received?'无反馈':m.timestamp_anomaly?'时间戳异常':m.fault?'电机故障':ok?'反馈有效':'反馈无效';
+   card.querySelector('.angle').firstChild.textContent=num(m?.q,3)+' ';
+   card.querySelector('.secondary').textContent=num(m?.q==null?null:m.q*180/Math.PI,1)+' °';
+   const vals=[num(m?.dq)+' rad/s',num(m?.torque)+' N·m',num(m?.temperature,1)+' °C',num(m?.feedback_age_ms,1)+' ms',m?.count??'—',m?`${m.mode} / ${m.fault}`:'—'];
+   card.querySelectorAll('.value').forEach((el,i)=>el.textContent=vals[i]);
+  }
+ }
+ document.getElementById('online').textContent=good;document.getElementById('age').textContent=num(s.cache_age_ms,0);document.getElementById('cycles').textContent=s.cycles;
+ document.getElementById('updated').textContent='页面更新 '+new Date().toLocaleTimeString();
+ const pill=document.getElementById('modePill');if(pill)pill.textContent=s.debug_can_supported?'LZC2 LIVE · 调试就绪':s.read_only?'只读监视 · 无运动控制':'LZC2 LIVE · 待刷调试固件';
+ document.getElementById('alert').textContent=s.stale?'采集不可用：'+(s.error||'缓存过期，显示值仅供追溯'):good<12?`当前 ${good}/12 个电机反馈有效；请检查无反馈或异常卡片。时钟和反馈合格前，不能视为闭环验收通过。`:'12 个电机反馈有效。此页面实时显示底层反馈，运行闭环台架 bench.sh 前须先停止网页服务。';
+}
+document.getElementById('btnRecover')?.addEventListener('click',async()=>{try{const r=await fetch('/api/lzc2/recover',{method:'POST'});if(!r.ok)throw Error('HTTP '+r.status);document.getElementById('alert').textContent='已发送 DISARM + REPORTS，正在刷新状态…'}catch(e){document.getElementById('alert').textContent='恢复失败：'+e.message}});
+async function poll(){try{const r=await fetch('/api/state',{cache:'no-store',signal:AbortSignal.timeout(2000)});if(!r.ok)throw Error('HTTP '+r.status);render(await r.json())}catch(e){document.getElementById('online').textContent='—';document.getElementById('alert').textContent='网页与服务断开：'+e.message;document.querySelectorAll('.card').forEach(c=>{c.classList.add('bad');c.querySelector('.status').textContent='连接中断'})}finally{setTimeout(poll,400)}}poll();
+</script></body></html>

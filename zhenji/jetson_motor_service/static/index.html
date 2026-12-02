@@ -295,7 +295,13 @@
 
 <body>
   <div class="wrap">
-    <div class="title">Multi-Joint Position Mode Tuner (RS04)</div>
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin:8px 0 14px;">
+      <div class="title" style="margin:0;">Multi-Joint Position Mode Tuner (LZC2 LIVE)</div>
+      <div style="display:flex;gap:10px;align-items:center;">
+        <button class="b-gray" id="btnLzc2Recover" type="button" title="清除 LZC2 通信故障并重发主动上报">LZC2 清错/重连</button>
+        <a href="/live" style="display:inline-block;padding:10px 14px;border-radius:12px;background:#0d9488;color:#fff;font-weight:700;font-size:15px;text-decoration:none;box-shadow:0 2px 8px rgba(0,0,0,.08);">实时状态页 (/live)</a>
+      </div>
+    </div>
 
     <!-- Global controls -->
     <div class="card">
@@ -1262,6 +1268,15 @@
     $("btnZeroCalSelected")?.addEventListener("click", apiCalibrateZeroSelected);
     $("btnRunSelected").addEventListener("click", apiRunSelected);
     $("btnDefaultStand")?.addEventListener("click", apiDefaultStand);
+    $("btnLzc2Recover")?.addEventListener("click", async () => {
+      setGlobalStatus("LZC2 恢复中...");
+      try {
+        await postJSON("/api/lzc2/recover", {});
+        setGlobalStatus("LZC2 已清除通信故障并重发主动上报");
+      } catch (e) {
+        setGlobalStatus("LZC2 恢复失败: " + e.message, true);
+      }
+    });
 
     $("btnSelectAll")?.addEventListener("click", () => {
       setAllSelected(true);

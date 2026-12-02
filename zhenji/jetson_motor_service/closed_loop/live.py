@@ -20,8 +20,8 @@ class LiveCoordinator:
         self.unwrap={b:Unwrap32() for b in IDS};self.boot={};self.clocks={}
         self.statuses={};self.diags={};self.latest={};self.rpc_seq=1000000;self.action_seq=0
         self.pending=None;self.fault=None;self.uncertain=False;self.masks={b:0 for b in IDS}
-        self.histories=Observations([str(i) for ids in IDS.values() for i in ids])
-        self.histories.reset(self.session);self.last_counts={};self.metrics=[]
+        self.histories=Observations([str(i) for ids in IDS.values() for i in ids],max_gap_ns=40_000_000)
+        self.histories.reset(self.session);self.last_counts={};self.last_stamps_ns={};self.metrics=[]
         self.board_epochs={};self.confirmed_seq=0
 
     def _rpc(self,op,board,*,allow_fault=False,sync_offset=None,**kw):
@@ -45,7 +45,14 @@ class LiveCoordinator:
         if board in self.boot:
             rx=self.unwrap[board].update(answer.apply_us,self.boot[board])
             tx=unwrap_near(answer.deadline_us,rx)
-            self.mappers[board].observe(timing['host_tx_us'],rx,tx,timing['host_rx_us'],self.boot[board])
+            rx_end=timing.get('host_rx_end_us')
+            if rx_end is not None and timing['host_tx_us']<=rx_end<=timing['host_rx_us']:
+                if tx<rx or tx-rx>timing['host_rx_us']-timing['host_tx_us']+1.:
+                    self.mappers[board].samples.clear()
+                    raise ValueError('invalid clock exchange')
+                self.mappers[board].observe(timing['host_tx_us'],rx,rx,rx_end,self.boot[board])
+            else:
+                self.mappers[board].observe(timing['host_tx_us'],rx,tx,timing['host_rx_us'],self.boot[board])
         self.metrics.append(dict(board=board,op=op,**timing))
         if len(self.metrics)>128:self.metrics=self.metrics[-128:]
         return answer
@@ -65,40 +72,59 @@ class LiveCoordinator:
             for b in IDS:
                 self._rpc(Op.HELLO,b,session=0)
                 if self.statuses[b]['state']!=State.DISARMED:raise RuntimeError('MCU is not DISARMED; run explicit recover')
+        if len({bool(s['capabilities'] & 0x100) for s in self.statuses.values()}) != 1:
+            raise RuntimeError('A/B fault protection firmware mismatch; flash both boards')
         self.sync(repeats=4)
         if reports:
             for b in IDS:self._rpc(REPORTS,b,session=0)
 
-    def sync(self,repeats=1):
+    def refresh_clocks(self):
+        for b in IDS:
+            clock=self.mappers[b].estimate(self.now());self.clocks[b]=clock
+            if math.ceil(clock.uncertainty(self.now()))>220:
+                raise RuntimeError('clock bound >220 us; no motion allowed')
+
+    def sync(self,repeats=1,*,skip_status=False):
         for _ in range(repeats):
             for b in IDS:
-                self._rpc(Op.STATUS,b)
+                if not skip_status:
+                    self._rpc(Op.STATUS,b)
                 clock=self.mappers[b].estimate(self.now());self.clocks[b]=clock
                 error=math.ceil(clock.uncertainty(self.now()))
                 if error>220:raise RuntimeError('clock bound >220 us; no motion allowed')
-                self._rpc(SYNC,b,payload=struct.pack('<QI',self.boot[b],error),sync_offset=clock.offset_us)
+                bias=min(355.0,clock.error_us+212.0) if clock.error_us>20 else 0.0
+                self._rpc(SYNC,b,payload=struct.pack('<QI',self.boot[b],error),sync_offset=clock.offset_us+bias)
                 self.clocks[b]=self.mappers[b].estimate(self.now())
 
     def to_host(self,b,tick):
         c=self.clocks[b];reference=self.unwrap[b].value
         return unwrap_near(tick,reference)-c.offset_us
 
+    def _sample_board(self,b):
+        ids=IDS[b]
+        replies=self._many([self._query(MOTOR,b,part=slot) for slot in range(6)])
+        for motor,f in zip(ids,replies):
+            s=decode_motor(f)
+            if s['id']!=motor:raise RuntimeError('feedback motor mapping mismatch')
+            c=self.clocks[b];now=self.now();error=c.uncertainty(now)
+            stamp=self.to_host(b,s['stamp_us'])
+            if 0<stamp-now<=error:stamp=now
+            s['host_stamp_us']=stamp
+            if not s['valid'] or s['fault'] or not 0<=now-stamp<=60000:
+                raise RuntimeError(f'motor {motor:x}: invalid/stale feedback')
+            if not all(math.isfinite(s[k]) for k in ('q','dq','torque')):raise RuntimeError('nonfinite feedback')
+            if s['count']!=self.last_counts.get(motor):
+                stamp_ns=round(stamp*1000)
+                prev_ns=self.last_stamps_ns.get(motor)
+                if prev_ns is not None and stamp_ns<=prev_ns:
+                    stamp_ns=prev_ns+1
+                self.histories.append(str(motor),stamp_ns,(s['q'],s['dq']),session=self.session,
+                                      uncertainty_ns=round(error*1000))
+                self.last_counts[motor]=s['count'];self.last_stamps_ns[motor]=stamp_ns
+            self.latest[motor]=s
+
     def sample(self):
-        for b,ids in IDS.items():
-            replies=self._many([self._query(MOTOR,b,part=slot) for slot in range(6)])
-            for motor,f in zip(ids,replies):
-                s=decode_motor(f)
-                if s['id']!=motor:raise RuntimeError('feedback motor mapping mismatch')
-                c=self.clocks[b];error=c.uncertainty(self.now())
-                stamp=self.to_host(b,s['stamp_us']);s['host_stamp_us']=stamp
-                if not s['valid'] or s['fault'] or not 0<=self.now()-stamp<=60000:
-                    raise RuntimeError(f'motor {motor:x}: invalid/stale feedback')
-                if not all(math.isfinite(s[k]) for k in ('q','dq','torque')):raise RuntimeError('nonfinite feedback')
-                if s['count']!=self.last_counts.get(motor):
-                    self.histories.append(str(motor),round(stamp*1000),(s['q'],s['dq']),session=self.session,
-                                          uncertainty_ns=round(error*1000))
-                    self.last_counts[motor]=s['count']
-                self.latest[motor]=s
+        for b in IDS:self._sample_board(b)
         return self.latest
 
     def observation(self,imu=None):
@@ -111,7 +137,9 @@ class LiveCoordinator:
             imu_data=imu.at(reference,self.now())
             reference=min(reference,imu_data['reference_us'])
             imu_data=imu.at(reference,self.now())
-        aligned=self.histories.at(round(reference*1000),round(self.now()*1000))
+        ref_ns=round(reference*1000)
+        if self.last_stamps_ns:ref_ns=min(ref_ns,min(self.last_stamps_ns.values()))
+        aligned=self.histories.at(ref_ns,round(self.now()*1000))
         aligned['imu']=imu_data
         return aligned
 
@@ -121,18 +149,21 @@ class LiveCoordinator:
             self._rpc(Op.OPEN,b,session=self.session,cycle=1,apply_us=self.clocks[b].board_time(first),
                       payload=struct.pack('<Q',self.boot[b]))
 
-    def configure(self,masks):
-        self.masks=dict(masks)
+    def configure(self,masks,*,torque_limit_nm=17.0):
+        self.masks=dict(masks);last_sync=0.0
+        tq_raw=struct.unpack('<I',struct.pack('<f',float(torque_limit_nm)))[0]
         for b in IDS:
             for i in range(6):
                 if not masks[b]&(1<<i):continue
                 for stage in range(5):
-                    self.sync()
-                    self._rpc(CONFIG,b,payload=struct.pack('<BBHI',i,stage,0,0))
+                    if self.now()-last_sync>40000:
+                        self.sync(skip_status=True);last_sync=self.now()
+                    val=tq_raw if stage==2 else 0
+                    self._rpc(CONFIG,b,payload=struct.pack('<BBHI',i,stage,0,val))
                     if stage==0:time.sleep(.012)
                     if stage in (1,2,3):
                         index={1:0x7005,2:0x700b,3:0x7028}[stage]
-                        expected={1:0,2:0x3f000000,3:2000}[stage]
+                        expected={1:0,2:tq_raw,3:0 if self.statuses[b]['capabilities'] & 0x100 else 2000}[stage]
                         self._rpc(PARAM,b,payload=struct.pack('<BBHI',i,0,index,0))
                         expiry=self.now()+50000
                         while True:
@@ -141,12 +172,15 @@ class LiveCoordinator:
                             value=s['param_raw']&255 if stage==1 else s['param_raw']
                             if s['param_index']==index and value==expected:break
                             if self.now()>expiry:raise RuntimeError('mode/torque/watchdog readback missing')
-        self.sync()
+        self.sync(skip_status=True)
 
     def arm(self,*,authorized=False):
         if not authorized:raise PermissionError('explicit unloaded motion authorization required')
-        self.sample();self.sync();first=self.now()+25000
+        self.sync(skip_status=True);self.sample()
         try:
+            # Arm both boards back-to-back (~3.2 ms total) with first tick 55 ms ahead
+            # (inside MCU's 80 ms post-ARM mode==2 check and leaves ~51 ms for pre-cycle-1 sampling).
+            first=self.now()+55000
             for b in IDS:
                 self.board_epochs[b]=self.clocks[b].board_time(first)
                 self._rpc(REPHASE,b,apply_us=self.board_epochs[b])
@@ -156,32 +190,51 @@ class LiveCoordinator:
         self.epoch=first-20000
         return first
 
-    def submit(self,targets,*,cycle,apply_us,deadline_us,drop_commit_board=None):
+    def submit(self,targets,*,cycle,apply_us,deadline_us,drop_commit_board=None,kp=3.,kd=.15):
         if self.fault or self.pending is not None:raise RuntimeError('fault or unresolved action')
         if self.now()>=deadline_us:raise TimeoutError('missed prepare budget')
         self.action_seq=(self.action_seq+1)&0xffffffff;seq=self.action_seq;self.pending=seq
         prepared={}
         try:
+            plan={}
             for b,ids in IDS.items():
                 c=self.clocks[b]
                 if c.uncertainty(apply_us)>250:raise RuntimeError('target clock error >250 us')
                 # First tick was agreed during ARM. Later ticks must be explicitly
                 # acknowledged by MCU REPHASE before PREPARE. MCU limits corrections
                 # to 50 us and rejects moving any prepared/committed action.
-                board_apply=self.board_epochs[b] if cycle==1 else c.board_time(apply_us)
+                if cycle==1:
+                    board_apply=self.board_epochs[b];need_rephase=False
+                else:
+                    target_apply=c.board_time(apply_us)
+                    expected=(self.board_epochs[b]+20000)&0xffffffff
+                    delta=((target_apply-expected+2**31)%2**32)-2**31
+                    # Only emit REPHASE when drift >5 us AND enough time remains above MCU's 6 ms guard.
+                    if abs(delta)>5 and (apply_us-self.now())>7600:
+                        delta=max(-45,min(45,delta))
+                        board_apply=(expected+delta)&0xffffffff
+                        need_rephase=True
+                    else:
+                        board_apply=expected
+                        need_rephase=False
                 phase_error=abs(self.to_host(b,board_apply)-apply_us)
                 if phase_error+c.uncertainty(apply_us)>250:raise RuntimeError('armed phase drift exceeds budget; stop and re-arm')
                 board_deadline=(board_apply-round(apply_us-deadline_us))&0xffffffff
-                payload=motion_payload(b,[(i,0.,targets[i],0.,3.,.15) for i in ids])
+                payload=motion_payload(b,[(i,0.,targets[i],0.,kp,kd) for i in ids])
                 frames=live_prepare(b,self.session,seq,cycle,board_apply,board_deadline,payload)
-                if cycle>1:
-                    self._rpc(REPHASE,b,cycle=cycle,apply_us=board_apply)
+                plan[b]=(board_apply,frames,need_rephase)
+            if cycle>1:
+                for b,(board_apply,_,need_rephase) in plan.items():
+                    if need_rephase:
+                        self._rpc(REPHASE,b,cycle=cycle,apply_us=board_apply)
+            for b,(board_apply,frames,_) in plan.items():
                 if self.now()>=deadline_us:raise TimeoutError('prepare late')
                 for f,answer in zip(frames,self._many(frames)):
                     s=decode_status(answer)
                     if s['fault'] or s['boot']!=self.boot[b] or s['session']!=self.session:raise RuntimeError('prepare rejected')
                 if s['state']!=State.PREPARED or s['prepared']!=seq or s['digest']!=f.digest:raise RuntimeError('PREPARE mismatch')
                 prepared[b]=f
+                self.board_epochs[b]=board_apply
             self.uncertain=True
             for b,f in prepared.items():
                 if b==drop_commit_board:continue # explicit fault-injection mode only
@@ -197,8 +250,9 @@ class LiveCoordinator:
         if self.pending is None:raise RuntimeError('no pending action')
         try:
             for b in IDS:
-                s=decode_status(self._rpc(Op.STATUS,b))
-                d=decode_diag(self._rpc(DIAG,b));self.diags[b]=d
+                replies=self._many([self._query(Op.STATUS,b),self._query(DIAG,b)])
+                s=decode_status(replies[0])
+                d=decode_diag(replies[1]);self.diags[b]=d
                 if s['dispatched']!=self.pending or s['enqueue_mask']!=self.masks[b] or s['tx_mask']!=self.masks[b] or s['state']!=State.ACTIVE:
                     raise RuntimeError('dual dispatch/TX evidence incomplete')
             self.confirmed_seq=self.pending;self.pending=None;self.uncertain=False
@@ -207,12 +261,15 @@ class LiveCoordinator:
     def protect(self,reason):
         self.fault=reason
         for b in IDS:
-            try:self._rpc(ESTOP,b,allow_fault=True)
+            # New firmware separates fault HOLD from operator torque release.
+            try:self._rpc(18 if self.statuses[b]['capabilities'] & 0x100 else ESTOP,b,allow_fault=True)
             except Exception:pass # Absence of reply is not evidence of stopping.
 
     def stop_and_verify(self,timeout_us=250000):
         """Best-effort stop followed by fresh stopped feedback; never a fake ACK."""
-        self.protect('operator stop')
+        self.fault='operator stop'
+        for b in IDS:
+            self._rpc(ESTOP,b,allow_fault=True)
         expiry=self.now()+timeout_us
         while self.now()<expiry:
             stopped=True

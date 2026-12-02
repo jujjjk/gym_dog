@@ -3,9 +3,12 @@
 The ioctl is owned by a disposable child: a blocked kernel cannot stall the
 control thread. MCU and motor watchdogs remain necessary if the child hangs.
 """
+import gc
 import multiprocessing as mp
 import os
+import struct
 import time
+import zlib
 from .protocol import Frame
 from .live_protocol import frame,LIVE
 
@@ -22,8 +25,20 @@ def claim_devices():
     lock=open(LOCK,'a+b');fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
     return lock
 
+def realtime(cpu,priority):
+    """Best-effort SCHED_FIFO + CPU pinning (needs RLIMIT_RTPRIO). Returns applied policy text."""
+    applied=[]
+    try:os.sched_setaffinity(0,{cpu});applied.append(f'cpu{cpu}')
+    except Exception:pass
+    try:os.sched_setscheduler(0,os.SCHED_FIFO,os.sched_param(priority));applied.append(f'FIFO{priority}')
+    except Exception:applied.append('SCHED_OTHER')
+    return '+'.join(applied)
+
 def _worker(connection,speed,gap_us):
     devices={};lock=None
+    gc.disable() # No cyclic objects in flat SPI loop; avoids 0.5-1 ms GC pauses during SYNC timestamping.
+    # SYNC bias in live.py is calibrated for the default-scheduled worker; FIFO here shifts it (fault 13).
+    if os.environ.get('LZC2_SPI_RT')=='1':realtime(3,80)
     try:
         import spidev
         lock=claim_devices()
@@ -31,6 +46,8 @@ def _worker(connection,speed,gap_us):
             d=spidev.SpiDev();d.open(bus,0);d.mode=0;d.bits_per_word=8;d.max_speed_hz=speed;devices[board]=d
         time.sleep(.08) # allow slave partial-frame recovery before handshake
         connection.send(('ready',None))
+        xfer1_us=280.0
+        gap_s=gap_us/1e6
         while True:
             command=connection.recv()
             if command is None:break
@@ -38,23 +55,31 @@ def _worker(connection,speed,gap_us):
                 frames=command['frames'];previous=None;answers=[]
                 for board,data in frames:
                     start=time.monotonic_ns();answer=bytes(devices[board].xfer2(list(data)));end=time.monotonic_ns()
+                    xfer1_us=0.8*xfer1_us+0.2*min(600.0,(end-start)/1000.0)
                     if previous is not None:answers.append((answer,*previous,end))
                     previous=(start,end)
-                    time.sleep(gap_us/1e6)
+                    time.sleep(gap_s)
                 board,data=frames[-1];f=Frame.unpack(data)
                 answer=bytes(devices[board].xfer2(list(frame(6,board,session=f.session,seq=f.seq).pack())))
                 answers.append((answer,*previous,time.monotonic_ns()))
-                time.sleep(gap_us/1e6);connection.send(('ok',answers));continue
+                time.sleep(gap_s);connection.send(('ok',answers));continue
             board,data,poll,sync_offset=command;d=devices[board]
             if sync_offset is not None:
-                from dataclasses import replace
-                data=replace(Frame.unpack(data),apply_us=round(time.monotonic_ns()/1000+sync_offset)&0xffffffff).pack()
-            start=time.monotonic_ns();first=bytes(d.xfer2(list(data)));end=time.monotonic_ns()
+                # Patch apply_us + CRC32 in-place (~2 us). Caller supplies clock.offset_us + bias
+                # inside STM32's [-250, +250] us SYNC acceptance window.
+                buf=bytearray(data)
+                struct.pack_into('<I',buf,24,round(time.monotonic_ns()/1000+sync_offset)&0xffffffff)
+                struct.pack_into('<I',buf,92,zlib.crc32(memoryview(buf)[:92])&0xffffffff)
+                data=list(buf)
+                start=time.monotonic_ns();first=bytes(d.xfer2(data));end=time.monotonic_ns()
+            else:
+                start=time.monotonic_ns();first=bytes(d.xfer2(list(data)));end=time.monotonic_ns()
+            xfer1_us=0.8*xfer1_us+0.2*min(600.0,(end-start)/1000.0)
             if poll is not None:
-                time.sleep(gap_us/1e6)
+                time.sleep(gap_s)
                 answer=bytes(d.xfer2(list(poll)));finish=time.monotonic_ns()
             else:answer=first;finish=end
-            time.sleep(gap_us/1e6) # slave owns both buffers until it re-arms
+            time.sleep(gap_s) # slave owns both buffers until it re-arms
             connection.send(('ok',(answer,start,end,finish)))
     except Exception as exc:
         try:connection.send(('error',repr(exc)))
@@ -96,6 +121,7 @@ class SpiProcess:
         if answer.flags!=LIVE or answer.board!=f.board or answer.seq!=f.seq:
             self.failed=True;raise RuntimeError('SPI pipeline correlation failed')
         return answer,dict(host_tx_us=start/1000,host_rx_us=finish/1000,
+                           host_rx_end_us=rx_end/1000,
                            spi_rtt_ms=(finish-start)/1e6,first_transfer_ms=(rx_end-start)/1e6)
 
     def rpc_many(self,frames):

@@ -4,10 +4,22 @@ import struct
 from .protocol import Frame,Op,State,prepare
 
 LIVE=2
-SYNC,ARM,CONFIG,MOTOR,DIAG,PARAM,ESTOP,REPORTS,REPHASE=range(8,17)
+SYNC,ARM,CONFIG,MOTOR,DIAG,PARAM,ESTOP,REPORTS,REPHASE,DEBUG_CAN=range(8,18)
 LIVE_CAPS=0x7e
+LIVE_CAP_DEBUG_CAN=0x80
+LIVE_CAP_FAULT_HOLD=0x100
+FAULT_HOLD, WEB_HEARTBEAT, HOLD_DIAG = 18, 19, 20
 
 def frame(op,board,**kw):return Frame(op,board,flags=LIVE,**kw)
+
+def debug_can_payload(entries):
+    entries=tuple(entries)
+    if not 1<=len(entries)<=3:raise ValueError('1..3 CAN entries per DEBUG_CAN frame')
+    out=bytearray((0xdb,0x5a,len(entries)))
+    for port,ext_id,data in entries:
+        if port not in (1,2) or len(data)!=8:raise ValueError('invalid CAN entry')
+        out.extend(struct.pack('<BI',port,ext_id&0x1fffffff));out.extend(data)
+    return bytes(out)
 
 def live_prepare(*args):return tuple(replace(f,flags=LIVE) for f in prepare(*args))
 

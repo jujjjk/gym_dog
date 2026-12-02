@@ -38,10 +38,13 @@ def test_live_requires_arm_and_no_immediate_dispatch(library):
     s=tick(b,20000)
     assert s['dispatched']==1 and s['enqueue_mask']==1 and s['tx_mask']==0 and len(b.queued)==1
 
-@pytest.mark.parametrize('kw',[{'q':.151},{'kp':5.1},{'v':.3},{'tq':.6},{'kd':.6}])
-def test_live_firmware_bounds_reject_before_can(library,kw):
-    b=board(library);_,errors=stage(b,**kw)
-    assert any(errors) and tick(b,20000)['state']==State.FAULT and not b.queued
+@pytest.mark.parametrize('kw',[{'q':2.5},{'kp':40.0},{'v':8.0},{'tq':5.0},{'kd':2.0}])
+def test_live_firmware_accepts_full_policy_range(library,kw):
+    b=board(library);fs,errors=stage(b,**kw)
+    assert not any(errors)
+    assert b.receive(replace(fs[0],op=Op.COMMIT,part=0,parts=0,payload=b'').pack(),1000)==0
+    s=tick(b,20000)
+    assert s['dispatched']==1 and s['state']==State.ACTIVE and len(b.queued)==1
 
 def test_mask_zero_never_queues_and_live_flags_do_not_downgrade(library):
     b=board(library,mask=0);fs,e=stage(b);assert not any(e)
