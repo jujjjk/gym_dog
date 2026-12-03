@@ -1,0 +1,59 @@
+{
+  "mode": "shadow_replay",
+  "motion_enabled": false,
+  "detail": {
+    "mode": "offline_shadow_replay",
+    "model_sha256": "60dbcdd85f0c2d71d49f40d7665e9f24d1065c71a39fb8c80554cfdeb02e635c",
+    "frames": 6000,
+    "segments": 20,
+    "duration_s": 120.0,
+    "public_max_abs_error": 0.0,
+    "action_max_abs_error": 0.0,
+    "joint_target_max_abs_error_rad": 0.0,
+    "previous_action_max_abs_error": 0.0,
+    "abs_tolerance": 2e-05,
+    "inference_ms": {
+      "min": 0.8275009999999999,
+      "p1": 0.84230955,
+      "p5": 0.8595065999999999,
+      "p50": 0.8741395,
+      "p95": 0.8981294,
+      "p99": 0.91863093,
+      "p99_9": 1.1361232740000136,
+      "max": 47.749235
+    },
+    "first_inference_ms": 47.749235,
+    "warmup_ticks": 20,
+    "inference_after_warmup_ms": {
+      "min": 0.8275009999999999,
+      "p1": 0.84230055,
+      "p5": 0.8594778999999999,
+      "p50": 0.874122,
+      "p95": 0.8977748,
+      "p99": 0.9157969499999999,
+      "p99_9": 1.1230713210000027,
+      "max": 1.258635
+    },
+    "torch_threads": 1
+  },
+  "capture": "MuJoCo flat, nominal controller, seed 1, 20 segments by 6 s",
+  "capture_sha256": "1e75ed39bdc2ac440786cd37ea8c959be0a0e178be9ceda5accd0956a3ff8c0e",
+  "checkpoint_sha256": "2fd911d70c4615a8bd19d8a5de9baad615f22182bcb7d7e76b0d5b9ef00898c1",
+  "ros2_build_passed": true,
+  "default_check_exit_code": 0,
+  "blocked_motion_exit_code": 1,
+  "policy_tests_passed": 4,
+  "communication_tests_passed": 104,
+  "communication_warnings": 4,
+  "desktop_runtime": "x86_64, CPython 3.10, Torch 2.3.1+cpu",
+  "native_firmware_regression": {
+    "evidence": "offline_native_live_core_with_synthetic_can_events",
+    "cycles": 30000,
+    "board_cycles": 60000,
+    "can_enqueue_and_synthetic_tx_events": 360000,
+    "u32_microsecond_wrap": true,
+    "deadline_misses": 0,
+    "confirmed_seq": 30000,
+    "wall_s": 4.349502107943408
+  }
+}
