@@ -12,11 +12,12 @@ import numpy as np
 import torch
 
 import legged_gym.envs
-from legged_gym.envs.urdf4.amp_cts_env import yaw_from_quat
+from legged_gym.envs.urdf4.amp_cts_env import Urdf4AMPCTSRobot, yaw_from_quat
+from legged_gym.envs.urdf4.amp_mixed_terrain import mixed_height_samples
 from legged_gym.envs.urdf4.amp_rough_env import rough_height_samples
 from legged_gym.envs.urdf4.amp_transition_env import TransitionPathController, Urdf4AMPTransitionRobot
 from legged_gym.envs.urdf4.amp_v3_env import Urdf4AMPV3Robot
-from legged_gym.envs.urdf4.gait_clock import CycleMean
+from legged_gym.envs.urdf4.gait_clock import CycleMean, LEG_PHASE_OFFSETS
 from legged_gym.envs.urdf4.path_tracking import PathGains, rotate_xy, wrap
 from legged_gym.envs.urdf4.urdf4_omni_env import Urdf4OmniRobot
 
@@ -42,10 +43,14 @@ class NominalTransitionController:
     _update_transition_command = Urdf4AMPTransitionRobot._update_transition_command
     _transition_amplitude = Urdf4AMPTransitionRobot._transition_amplitude
     _select_reference = Urdf4AMPV3Robot._select_reference
+    _stance_ratio = Urdf4AMPV3Robot._stance_ratio
+    _leg_phase = Urdf4OmniRobot._leg_phase
+    _handoff_scheduled_stance = Urdf4AMPCTSRobot._scheduled_stance
     _frame = Urdf4OmniRobot._frame
 
     def __init__(self, contract, sim):
         self.device, self.num_envs, self.dt = 'cpu', 1, contract['dt']
+        self.sim = sim
         self.cfg = SimpleNamespace(
             commands=SimpleNamespace(fast_ramp_s=contract['fast_ramp_s']),
             amp_cts=SimpleNamespace(reference=contract['amp_reference']),
@@ -91,6 +96,16 @@ class NominalTransitionController:
             rough_cfg=SimpleNamespace(**contract['rough_ground']),
         )
         self._init_transition_control()
+        if self.drag_recovery is not None:
+            self.leg_offsets = torch.tensor([LEG_PHASE_OFFSETS[leg] for leg in self.foot_legs])
+            # 按 Gym 的参考动作顺序读取每条轨迹实际触地占空比。
+            reference = Path(contract['amp_reference'])
+            manifest = json.loads((reference / 'manifest.json').read_text())
+            duties = []
+            for clip in manifest['clips']:
+                with np.load(reference / (clip['clip'] + '.npz'), allow_pickle=False) as data:
+                    duties.append(float(data['contact'].mean()))
+            self.reference_duties = torch.tensor(duties)
         self._read_state(sim)
         xy, yaw, _ = self._localized_pose()
         self.path.reset_ids(torch.arange(1), xy, yaw)
@@ -115,6 +130,16 @@ class NominalTransitionController:
 
     def get_foot_contact_mask(self):
         return self.contacts
+
+    def _handoff_foot_motion(self):
+        """读取同一物理状态下的足部世界速度和法向承重。"""
+        sim = self.sim
+        velocity = np.empty((len(sim.feet), 6), dtype=np.float64)
+        for foot, result in zip(sim.feet, velocity):
+            sim.mj.mj_objectVelocity(sim.m, sim.d, sim.mj.mjtObj.mjOBJ_XBODY, int(foot), result, 0)
+        planar = torch.tensor(velocity[:, 3:5], dtype=torch.float32).unsqueeze(0)
+        normal = torch.tensor(sim.load, dtype=torch.float32).unsqueeze(0)
+        return planar, normal
 
     def _clock_phase(self):
         return self.motion_phase
@@ -191,10 +216,18 @@ def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def prepare_rough_scene(scene, rough):
+def prepare_rough_scene(scene, rough, *, mixed=None):
     import mujoco as mj
 
-    heights = rough_height_samples(SimpleNamespace(**rough))
+    rough_cfg = SimpleNamespace(**rough)
+    probes = [(214, 209), (188, 221), (213, 186)]
+    if mixed is None:
+        heights = rough_height_samples(rough_cfg)
+    else:
+        heights = mixed_height_samples(rough_cfg, SimpleNamespace(**mixed))
+        # 在四种地面的出生区域分别核对共享网格采样点。
+        probes.extend((round((x + 20.) / rough_cfg.grid_m), round((y + 20.) / rough_cfg.grid_m))
+                      for x, y in mixed['origins_xy'])
     low, high = float(heights.min()), float(heights.max())
     elevations = (heights.T[::-1]-low)/(high-low)
     tree = ET.parse(scene)
@@ -208,8 +241,10 @@ def prepare_rough_scene(scene, rough):
     tree.write(scene)
     model = mj.MjModel.from_xml_path(str(scene))
     data = mj.MjData(model)
+    # 射线仅核对地面高程，移开默认位置可能遮挡采样点的机器人。
+    data.qpos[2] = low - 1.
     mj.mj_forward(model, data)
-    for i, j in ((214, 209), (188, 221), (213, 186)):
+    for i, j in probes:
         origin = np.array([-20+i*rough['grid_m'], -20+j*rough['grid_m'], .5])
         hit = np.array([-1], dtype=np.int32)
         distance = mj.mj_ray(model, data, origin, np.array([0., 0., -1.]), None, True, -1, hit)
@@ -220,14 +255,20 @@ def prepare_rough_scene(scene, rough):
 
 def prepare_bundle(bundle, model, rough):
     checkpoint = torch.load(model, map_location='cpu')
+    contract = checkpoint['contract']
     iteration = checkpoint['iter']
     policy_path = model.parent/'exported'/f'student_{iteration}.pt'
     meta = json.loads(policy_path.with_suffix('.pt.json').read_text())
-    stairs = checkpoint['contract'].get('stairs')
-    if (checkpoint['contract']['transition_control'] != meta['transition_control']
+    stairs = contract['stairs'] if 'stairs' in contract else None
+    if (contract['transition_control'] != meta['transition_control']
             or meta['public_size'] != (1041 if stairs else 1029)
             or meta.get('stairs') != stairs):
         raise ValueError('Student export and transition checkpoint do not agree')
+    mixed = contract['mixed_terrain'] if 'mixed_terrain' in contract else None
+    # 检查点可保存元组，导出的 JSON 数组与元组描述同一网格。
+    mixed_for_export = json.loads(json.dumps(mixed))
+    if ('mixed_terrain' in meta) != (mixed is not None) or (mixed is not None and meta['mixed_terrain'] != mixed_for_export):
+        raise ValueError('Student export and mixed terrain checkpoint do not agree')
     original = checkpoint['model_state_dict']
     exported = torch.jit.load(str(policy_path), map_location='cpu').state_dict()
     for key, value in exported.items():
@@ -252,7 +293,7 @@ def prepare_bundle(bundle, model, rough):
     (bundle/'contract.json').write_text(json.dumps(meta, indent=2)+'\n')
     m = prepare_scene(bundle)
     if rough:
-        m = prepare_rough_scene(bundle/'scene.xml', meta['rough_ground'])
+        m = prepare_rough_scene(bundle/'scene.xml', meta['rough_ground'], mixed=mixed)
     print('Scene', m.nq, m.nv, 'mass_kg', m.body_mass.sum(), flush=True)
 
 
