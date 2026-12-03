@@ -60,6 +60,114 @@ class TransitionPathController(RoughPathController):
         return output
 
 
+class LateralDirectionTracking:
+    """在纯横移开始时锁定参考直线，分别收敛前后速度与位置。"""
+
+    def __init__(self, positions, longitudinal_brake_accel_m_s2, position_gain, velocity_damping, correction_limit_m_s):
+        self.origin = torch.zeros_like(positions)
+        self.heading = positions.new_zeros(len(positions))
+        self.active = torch.zeros(len(positions), dtype=torch.bool, device=positions.device)
+        self.brake_accel = longitudinal_brake_accel_m_s2
+        self.position_gain = position_gain
+        self.velocity_damping = velocity_damping
+        self.correction_limit = correction_limit_m_s
+
+    def ramp(self, target, start, elapsed, external):
+        lateral = (target[:, 0].abs() < .001) & (target[:, 1].abs() > .02) & (target[:, 2].abs() < .001)
+        duration = 1.5 * start[:, 0].abs() / self.brake_accel
+        progress = (elapsed / duration.clamp(min=1.e-6)).clamp(0., 1.)
+        blend = progress.square() * (3. - 2. * progress)
+        forward = start[:, 0] * (1. - blend)
+        linear_switch = lateral & (start[:, 2].abs() < .02)
+        external[:, 0] = torch.where(linear_switch, forward, external[:, 0])
+        return lateral
+
+    def update(self, lateral, position, reference_yaw, yaw, world_velocity, external, commands):
+        entering = lateral & ~self.active
+        self.origin[entering] = position[entering]
+        self.heading[entering] = reference_yaw[entering]
+        self.active.copy_(lateral)
+        forward = torch.stack((self.heading.cos(), self.heading.sin()), dim=1)
+        cross = ((position - self.origin) * forward).sum(dim=1)
+        drift = (world_velocity * forward).sum(dim=1)
+        correction = (-self.position_gain*cross - self.velocity_damping*drift).clamp(
+            min=-self.correction_limit, max=self.correction_limit)
+        in_route = rotate_xy(yaw - self.heading, commands[:, :2])
+        in_route[:, 0] = external[:, 0] + correction
+        return torch.where(lateral[:, None], rotate_xy(self.heading - yaw, in_route), commands[:, :2])
+
+    def reset(self, ids):
+        self.active[ids] = False
+
+
+class SettledDiagonalSupport:
+    """用足部承重和水平速度确认对角支撑已踩稳。"""
+
+    def __init__(self, motion_clock, foot_legs, dt, max_foot_speed_m_s, min_normal_force_n, dwell_s, recent_touchdown_s):
+        self.slots = [[foot_legs.index(leg) for leg in pair] for pair in (('FL', 'RR'), ('FR', 'RL'))]
+        self.max_foot_speed_sq = max_foot_speed_m_s ** 2
+        self.min_normal_force_n = min_normal_force_n
+        self.dwell_steps = round(dwell_s / dt)
+        self.recent_steps = round(recent_touchdown_s / dt)
+        self.steps = torch.zeros((len(motion_clock), 2), device=motion_clock.device, dtype=torch.long)
+        self.decisions = self.steps.new_zeros(2)
+        self.previous_contact = torch.zeros_like(self.steps, dtype=torch.bool)
+        self.contact_age = torch.full_like(self.steps, self.recent_steps + 1)
+
+    def update(self, contact, velocity_xy, load, eligible):
+        diagonal_contact = contact[:, self.slots].all(dim=-1)
+        touchdown = diagonal_contact & ~self.previous_contact
+        self.contact_age[:] = torch.where(touchdown, 0, (self.contact_age + 1).clamp(max=self.recent_steps + 1))
+        self.previous_contact.copy_(diagonal_contact)
+        planted = contact & (load >= self.min_normal_force_n)
+        planted &= velocity_xy.square().sum(dim=-1) <= self.max_foot_speed_sq
+        supported = planted[:, self.slots].all(dim=-1)
+        self.steps[:] = torch.where(supported, (self.steps + 1).clamp(max=self.dwell_steps), 0)
+        recent = self.contact_age <= self.recent_steps
+        settled = ((self.steps >= self.dwell_steps) & recent).any(dim=1)
+        self.decisions[0] += (eligible & settled).sum()
+        self.decisions[1] += (eligible & ~settled).sum()
+        return settled
+
+    def reset(self, ids):
+        self.steps[ids] = 0
+        self.previous_contact[ids] = False
+        self.contact_age[ids] = self.recent_steps + 1
+
+
+class LoadedSwingRecovery:
+    """检测后脚在摆动期拖滑，并记录短时恢复窗口。"""
+
+    def __init__(self, clock, foot_legs, dt, min_foot_speed_m_s, min_normal_force_n, dwell_s, hold_s, forward_cap_m_s, min_drag_distance_m):
+        self.slots = [foot_legs.index(leg) for leg in ('RL', 'RR')]
+        self.min_speed = min_foot_speed_m_s
+        self.min_distance = min_drag_distance_m
+        self.dt = dt
+        self.min_load = min_normal_force_n
+        self.dwell = round(dwell_s / dt)
+        self.hold_steps = round(hold_s / dt)
+        self.forward_cap = forward_cap_m_s
+        self.count = torch.zeros((len(clock), 2), dtype=torch.long, device=clock.device)
+        self.remaining = self.count.new_zeros(len(clock))
+        self.distance = clock.new_zeros((len(clock), 2))
+
+    def update(self, active, contact, stance, velocity_xy, load):
+        speed = velocity_xy[:, self.slots].norm(dim=-1)
+        loaded_swing = (contact & ~stance & (load >= self.min_load))[:, self.slots]
+        dragging = loaded_swing & (speed > self.min_speed) & active[:, None]
+        self.count[:] = torch.where(dragging, (self.count+1).clamp(max=self.dwell), 0)
+        self.distance[:] = torch.where(dragging, self.distance + speed*self.dt, 0.)
+        event = ((self.count >= self.dwell) & (self.distance >= self.min_distance)).any(dim=1)
+        self.remaining[:] = torch.where(event, self.hold_steps, (self.remaining-1).clamp(min=0))
+        self.remaining *= active
+        return self.remaining > 0
+
+    def reset(self, ids):
+        self.count[ids] = 0
+        self.remaining[ids] = 0
+        self.distance[ids] = 0.
+
+
 class Urdf4AMPTransitionRobot(Urdf4AMPRoughRobot):
     """Retimes user commands and shares the same normalized gait phase."""
 
@@ -78,7 +186,20 @@ class Urdf4AMPTransitionRobot(Urdf4AMPRoughRobot):
         self.ramp_pending = torch.zeros_like(self.cold_start)
         self.acceleration_bias_limit = .08
         self.transition_control = getattr(self.cfg, 'transition_control', None)
-        self.torque_burst = (self.transition_control or {}).get('torque_burst')
+        control = self.transition_control or {}
+        self.torque_burst = control.get('torque_burst')
+        self.settled_handoff = None
+        if 'settled_handoff' in control:
+            self.settled_handoff = SettledDiagonalSupport(
+                self.motion_phase, self.foot_legs, self.dt, **control['settled_handoff'])
+        self.lateral_tracking = None
+        if 'lateral_direction_tracking' in control:
+            self.lateral_tracking = LateralDirectionTracking(
+                self.target_commands[:, :2], **control['lateral_direction_tracking'])
+        self.drag_recovery = None
+        if 'drag_recovery' in control:
+            self.drag_recovery = LoadedSwingRecovery(
+                self.motion_phase, self.foot_legs, self.dt, **control['drag_recovery'])
         if self.torque_burst is not None:
             burst = self.torque_burst
             if not (0. < burst['peak_nm'] <= 17. and 0. < burst['half_width_cycles'] <= .12):
@@ -126,6 +247,12 @@ class Urdf4AMPTransitionRobot(Urdf4AMPRoughRobot):
         self.cadence_correction[update] = desired[update].clamp(-.18, .18)
         return self.cadence_correction * active
 
+    def _handoff_scheduled_stance(self):
+        return self._scheduled_stance()
+
+    def _handoff_foot_motion(self):
+        return self.feet_vel[:, :, :2], self.contact_forces[:, self.feet_indices, 2]
+
     def reset_idx(self, ids):
         super().reset_idx(ids)
         self.transition_goal[ids] = 0.
@@ -133,6 +260,12 @@ class Urdf4AMPTransitionRobot(Urdf4AMPRoughRobot):
         self.handoff_ready[ids] = False
         self.ramp_wait[ids] = 0.
         self.ramp_pending[ids] = False
+        if self.settled_handoff is not None:
+            self.settled_handoff.reset(ids)
+        if self.drag_recovery is not None:
+            self.drag_recovery.reset(ids)
+        if self.lateral_tracking is not None:
+            self.lateral_tracking.reset(ids)
         if hasattr(self, 'contact_phase'):
             self.last_diagonal[ids] = False
             self.cadence_correction[ids] = 0.
@@ -224,6 +357,8 @@ class Urdf4AMPTransitionRobot(Urdf4AMPRoughRobot):
             use_waypoint = target_fast & ~start_fast & ~from_stop & (start < middle)
             blend = torch.where(use_waypoint, staged, blend)
         external = self.command_start + (target - self.command_start) * blend[:, None]
+        if self.lateral_tracking is not None:
+            lateral = self.lateral_tracking.ramp(target, self.command_start, self.command_elapsed, external)
         self.external_commands[:] = torch.where(settling[:, None], 0., external)
 
         xy, yaw, velocity = self._localized_pose()
@@ -247,6 +382,11 @@ class Urdf4AMPTransitionRobot(Urdf4AMPRoughRobot):
             in_overlap = phase.abs() < control['handoff_window']
             unblocked = self.command_elapsed > ramp + .20
             eligible &= in_overlap | unblocked
+        if self.settled_handoff is not None or self.drag_recovery is not None:
+            velocity_xy, load = self._handoff_foot_motion()
+        if self.settled_handoff is not None:
+            contact_overlap &= self.settled_handoff.update(
+                contact, velocity_xy, load, contact_overlap & eligible & ~self.handoff_ready)
         self.handoff_ready |= contact_overlap & eligible
         entry_goal = torch.where(self.handoff_ready, entry_goal, entry_goal.clamp(max=.35))
         minimum_goal = torch.where(slow_entry, entry_goal, goal[:, 0])
@@ -257,6 +397,13 @@ class Urdf4AMPTransitionRobot(Urdf4AMPRoughRobot):
         # Once tracking has settled at a nonzero setpoint use the exact
         # validated endpoint template. Keep that template during a stop ramp.
         goal = torch.where((fast_exit & ~moving)[:, None], self.transition_goal, goal)
+        if self.drag_recovery is not None:
+            pure_forward = (target[:, 0] > .02) & (target[:, 1:].abs().sum(1) < .001)
+            recovery_active = self.gait_enabled & pure_forward & (target_fast | start_fast)
+            recovering = self.drag_recovery.update(
+                recovery_active, contact, self._handoff_scheduled_stance(), velocity_xy, load)
+            limit = self.drag_recovery.forward_cap
+            goal[:, 0] = torch.where(recovering, goal[:, 0].clamp(max=limit), goal[:, 0])
         if 'coordination_goal_slew_m_s2' in control:
             # A detected handoff may release the fast template partway through
             # the velocity ramp. Limit the change in blend at that release.
@@ -290,6 +437,8 @@ class Urdf4AMPTransitionRobot(Urdf4AMPRoughRobot):
         self.phase_was_active[:] = active
 
         self.path.release_speed_bias[:] = start_fast & (target[:, 0] < self.command_start[:, 0] - .02) & (u < 1.) & ~self.ramp_pending
+        if self.drag_recovery is not None:
+            self.path.release_speed_bias |= recovering
         if self.transition_control is not None:
             pure_forward = (target[:, 0] > .02) & (target[:, 1:].abs().sum(1) < .001)
             self.path.track_transition[:] = pure_forward & (slow_entry | fast_exit) & (self.command_elapsed < ramp + 3.)
@@ -302,6 +451,14 @@ class Urdf4AMPTransitionRobot(Urdf4AMPRoughRobot):
         self.path.entry_bias_cap[:] = torch.where(slow_entry, bias_cap, float('inf'))
         gyro = self.obs_history[:, 0, 2] / self.obs_scales.ang_vel
         self.commands[:, :3] = self.path.update(self.external_commands, xy, yaw, velocity, gyro)
+        if self.lateral_tracking is not None:
+            # 弧线转横移时，等原转速指令及航向参考完成衰减，再锁定直线。
+            lateral &= (self.external_commands[:, 2].abs() < .02) & (self.path.reference_yaw_rate.abs() < .02)
+            self.commands[:, :2] = self.lateral_tracking.update(
+                lateral, xy, self.path.reference_yaw, yaw, self.path.filtered_velocity,
+                self.external_commands, self.commands)
+        if self.drag_recovery is not None:
+            self.commands[:, 0] = torch.where(recovering, self.commands[:, 0].clamp(max=limit), self.commands[:, 0])
         self.commands[settling, :3] = 0.
         self.heading_target[:] = self.path.reference_yaw
         self.heading_error[:] = wrap(self.heading_target - yaw_from_quat(self.root_states[:, 3:7]))
