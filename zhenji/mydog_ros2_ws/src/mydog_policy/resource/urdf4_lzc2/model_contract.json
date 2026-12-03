@@ -1,0 +1,1240 @@
+{
+  "schema": "v4_transition_sequence_and_body_stability_v1",
+  "public_size": 1029,
+  "amp_window_frames": 2,
+  "amp_window_stride": 1,
+  "reference_bank_sha256": null,
+  "teacher_size": 99,
+  "frame_size": 51,
+  "reference_sha256": "5bbed44950b12257052562e48aed8f030ef612b232dca0c84a86bea7a56131df",
+  "dt": 0.019999999552965164,
+  "joint_order": [
+    "FL_hip_joint",
+    "FL_thigh_joint",
+    "FL_calf_joint",
+    "FR_hip_joint",
+    "FR_thigh_joint",
+    "FR_calf_joint",
+    "RL_hip_joint",
+    "RL_thigh_joint",
+    "RL_calf_joint",
+    "RR_hip_joint",
+    "RR_thigh_joint",
+    "RR_calf_joint"
+  ],
+  "foot_order": [
+    "FL",
+    "FR",
+    "RL",
+    "RR"
+  ],
+  "urdf_sha256": "6e66765a5f2f633480ff5902fff5891a586147867436c6a41433659b12f7ee7f",
+  "reader_sha256": "6473fea7b6c9d73786b3a3839331135e241eae454b238af59e7a032bd4d9913f",
+  "action_clip": 4.0,
+  "variable_cadence": true,
+  "zero_command": "stand",
+  "direction_gains": {
+    "filter_tau_s": 0.3,
+    "yaw_damping": 0.1,
+    "cross_damping": 0.2,
+    "cross_gain": 1.2,
+    "heading_gain": 3.0,
+    "lateral_limit_m_s": 0.08,
+    "lateral_acceleration": 0.3,
+    "yaw_acceleration": 0.8,
+    "straight_along_gain": 0.0,
+    "straight_speed_damping": 0.0,
+    "arc_left_bias": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "arc_right_bias": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "transverse_cross_gain": 1.2,
+    "nonforward_heading_integral_gain": 0.25,
+    "output_yaw_limit_rad_s": 1.1,
+    "output_lateral_limit_m_s": 0.3,
+    "forward_heading_integral_gain": 0.25,
+    "left_command_scale": 1.0,
+    "turn_position_gain": 1.0,
+    "nonforward_yaw_limit_rad_s": 0.25
+  },
+  "stand_action": [
+    -0.48158514499664307,
+    0.39470064640045166,
+    0.3695082664489746,
+    0.48095250129699707,
+    -0.39469337463378906,
+    -0.3695087432861328,
+    0.39351341128349304,
+    0.4150881767272949,
+    0.2982783317565918,
+    -0.39414164423942566,
+    -0.41509830951690674,
+    -0.2982783317565918
+  ],
+  "standing_residual_action_limit": 0.1,
+  "standing_control_sha256": "642ccd0effede0aba1e69f5f61c3080eaa2ddd59dd3e6fd8eb5dbd802db7bb43",
+  "reference_prior": true,
+  "moving_residual_action_limit": 1.0,
+  "reference_prior_sha256": "277b19eb9d28b87e57be3f8f083eb589f4be1dc74bce845acfb08b9967ddb352",
+  "training_settings": {
+    "commands": {
+      "curriculum": false,
+      "fast_ramp_s": 4.0,
+      "fixed_command": null,
+      "heading_command": false,
+      "march_probability": 0.0,
+      "max_curriculum": 1.0,
+      "min_planar_speed_m_s": 0.05,
+      "min_yaw_speed_rad_s": 0.1,
+      "num_commands": 4,
+      "ramp_s": 2.0,
+      "ranges": {
+        "ang_vel_yaw": [
+          -0.6,
+          0.6
+        ],
+        "heading": [
+          0.0,
+          0.0
+        ],
+        "lin_vel_x": [
+          -0.3,
+          0.5
+        ],
+        "lin_vel_y": [
+          -0.2,
+          0.2
+        ]
+      },
+      "reference_probability": 0.7,
+      "resampling_time": 8.0,
+      "single_axis_probability": 0.7,
+      "stand_probability": 0.1
+    },
+    "expand": {
+      "cold_settle_s": 2.0,
+      "command_acceleration": [
+        0.4,
+        0.3,
+        0.8
+      ],
+      "curriculum_failure_fraction": 0.001,
+      "curriculum_illegal_fraction": 0.001,
+      "curriculum_linear_error_m_s": 0.04,
+      "curriculum_max_phase_error": 0.25,
+      "curriculum_min_diagonal_fraction": 0.05,
+      "curriculum_min_samples_per_direction": 200,
+      "curriculum_min_updates": 500,
+      "curriculum_required_windows": 2,
+      "curriculum_window": 50,
+      "curriculum_yaw_error_rad_s": 0.1,
+      "frontier_probability": 0.25,
+      "initial_stage": 1,
+      "max_stage": 1,
+      "nominal_stride": 4,
+      "recovery_grace_s": 1.0,
+      "robust_training": true,
+      "stages": [
+        [
+          -0.2,
+          0.3,
+          0.1,
+          0.4
+        ],
+        [
+          -0.3,
+          0.5,
+          0.2,
+          0.6
+        ]
+      ],
+      "x_only": false
+    },
+    "direction": {
+      "curriculum_cross_m": 0.03,
+      "curriculum_heading_rad": 0.035,
+      "gains": {
+        "filter_tau_s": 0.3,
+        "yaw_damping": 0.1,
+        "cross_damping": 0.2,
+        "cross_gain": 1.2,
+        "heading_gain": 3.0,
+        "lateral_limit_m_s": 0.08,
+        "lateral_acceleration": 0.3,
+        "yaw_acceleration": 0.8,
+        "straight_along_gain": 0.0,
+        "straight_speed_damping": 0.0,
+        "arc_left_bias": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "arc_right_bias": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "transverse_cross_gain": 1.2,
+        "nonforward_heading_integral_gain": 0.25,
+        "output_yaw_limit_rad_s": 1.1,
+        "output_lateral_limit_m_s": 0.3,
+        "forward_heading_integral_gain": 0.25,
+        "left_command_scale": 1.0,
+        "turn_position_gain": 1.0,
+        "nonforward_yaw_limit_rad_s": 0.25
+      },
+      "pose_latency_steps": 2,
+      "position_noise_m": 0.003,
+      "speed_feedback": {
+        "proportional": 0.5,
+        "integral": 0.5,
+        "filter_tau_s": 0.3,
+        "correction_limit": 0.2,
+        "correction_acceleration": 0.3,
+        "output_x_limit": 0.9
+      },
+      "speed_feedback_enabled": true,
+      "velocity_noise_m_s": 0.005,
+      "yaw_noise_deg": 0.2
+    },
+    "domain_rand": {
+      "added_mass_range": [
+        -0.6,
+        0.6
+      ],
+      "armature_range_kg_m2": [
+        0.0,
+        0.001
+      ],
+      "base_com_offset_m": [
+        0.008,
+        0.008,
+        0.008
+      ],
+      "damping_scale_range": [
+        0.9,
+        1.1
+      ],
+      "friction_range": [
+        0.6,
+        1.1
+      ],
+      "link_mass_scale_range": [
+        0.97,
+        1.03
+      ],
+      "max_push_vel_xy": 1.0,
+      "motor_strength_range": [
+        0.95,
+        1.05
+      ],
+      "push_interval": 751.0,
+      "push_interval_s": 15,
+      "push_robots": false,
+      "randomize_armature": true,
+      "randomize_base_com": true,
+      "randomize_base_mass": true,
+      "randomize_friction": true,
+      "randomize_gains": true,
+      "randomize_link_mass": true,
+      "randomize_motor_strength": true,
+      "randomize_restitution": false,
+      "randomize_rs01_actuator": true,
+      "restitution_range": [
+        0.0,
+        0.2
+      ],
+      "rs01_delay_step_offset_range": [
+        -1,
+        1
+      ],
+      "rs01_friction_scale_range": [
+        1.0,
+        1.0
+      ],
+      "rs01_response_gain_scale_range": [
+        0.95,
+        1.05
+      ],
+      "rs01_time_constant_scale_range": [
+        0.9,
+        1.1
+      ],
+      "stiffness_scale_range": [
+        0.95,
+        1.05
+      ]
+    },
+    "push": {
+      "application_height_m": 0.05,
+      "duration_s": [
+        0.1,
+        0.2
+      ],
+      "enabled": true,
+      "first_delay_s": [
+        3.0,
+        6.0
+      ],
+      "initial_strength": 0.25,
+      "interval_s": [
+        6.0,
+        10.0
+      ],
+      "peak_force_n": [
+        8.0,
+        18.0
+      ],
+      "ramp_s": 120.0
+    },
+    "imu": {
+      "attitude_drift_limit_deg": 0.5,
+      "attitude_drift_std_deg": 0.2,
+      "attitude_drift_tau_s": 4.0,
+      "clean_env_fraction": 0.0,
+      "enabled": true,
+      "gravity_noise_std": 0.003,
+      "gravity_spike": 0.05,
+      "gyro_bias_limit_rad_s": 0.005,
+      "gyro_bias_rad_s": 0.003,
+      "gyro_bias_walk_rad_s_sqrt_s": 0.0001,
+      "gyro_noise_std_rad_s": 0.004,
+      "gyro_scale_error": 0.01,
+      "gyro_spike_rad_s": 0.4,
+      "latency_range_s": [
+        0.0,
+        0.01
+      ],
+      "mount_roll_pitch_deg": 0.3,
+      "mount_yaw_deg": 0.3,
+      "spike_probability": 0.0,
+      "stale_frame_probability": 0.0
+    },
+    "joint_sensor": {
+      "enabled": true,
+      "latency_range_s": [
+        0.0,
+        0.005
+      ],
+      "position_noise_rad": 0.003,
+      "velocity_noise_rad_s": 0.1,
+      "zero_offset_rad": 0.003
+    },
+    "noise": {
+      "add_noise": true,
+      "noise_level": 1.0,
+      "noise_scales": {
+        "ang_vel": 0.2,
+        "dof_pos": 0.01,
+        "dof_vel": 1.5,
+        "gravity": 0.05,
+        "height_measurements": 0.1,
+        "lin_vel": 0.1
+      }
+    },
+    "rewards": {
+      "base_height_target": 0.27,
+      "command_linear_sigma_m_s": 0.08,
+      "command_yaw_sigma_rad_s": 0.2,
+      "cycle_lin_vel_sigma_m_s": 0.03,
+      "cycle_yaw_rate_sigma_rad_s": 0.05,
+      "foot_contact_force_threshold": 3.0,
+      "foot_contact_release_force_threshold": 1.5,
+      "heading_correction_limit_rad_s": 0.2,
+      "heading_gain": 0.0,
+      "max_contact_force": 100.0,
+      "min_base_height_m": 0.14,
+      "only_positive_rewards": false,
+      "reference_foot_sigma_m": 0.025,
+      "scales": {
+        "action_rate": -0.001,
+        "collision": -1.0,
+        "command_tracking": 1.0,
+        "gait_quality": -1.0,
+        "raw_torque_over_peak": -0.5,
+        "termination": -10.0,
+        "transition_body_rate": -0.1
+      },
+      "soft_dof_pos_limit": 0.9,
+      "soft_dof_vel_limit": 0.6,
+      "soft_torque_limit": 1.0,
+      "tracking_sigma": 0.06,
+      "yaw_tracking_sigma": 0.1
+    },
+    "control": {
+      "action_scale": 0.25,
+      "action_scale_by_joint": {
+        "hip": 0.15,
+        "thigh": 0.25,
+        "calf": 0.25
+      },
+      "control_type": "P",
+      "damping": {
+        "hip": 1.0,
+        "thigh": 1.0,
+        "calf": 1.0
+      },
+      "decimation": 8,
+      "stiffness": {
+        "hip": 40.0,
+        "thigh": 40.0,
+        "calf": 40.0
+      }
+    },
+    "rs01_actuator": {
+      "closed_loop_delay_s": 0.04,
+      "continuous_torque_nm": 6.0,
+      "control_dt_s": 0.02,
+      "coulomb_friction_nm": 0.156,
+      "friction_smoothing_rad_s": 0.05,
+      "peak_torque_limit_nm": 14.0,
+      "response_gain": 0.928,
+      "response_update_dt_s": 0.005,
+      "runtime_dof_order": [
+        "FL_hip_joint",
+        "FL_thigh_joint",
+        "FL_calf_joint",
+        "FR_hip_joint",
+        "FR_thigh_joint",
+        "FR_calf_joint",
+        "RL_hip_joint",
+        "RL_thigh_joint",
+        "RL_calf_joint",
+        "RR_hip_joint",
+        "RR_thigh_joint",
+        "RR_calf_joint"
+      ],
+      "target_acceleration_limit_rad_s2": {
+        "hip": 60.0,
+        "thigh": 78.0,
+        "calf": 96.0
+      },
+      "target_rate_limit_rad_s": {
+        "hip": 2.0,
+        "thigh": 2.6,
+        "calf": 3.2
+      },
+      "time_constant_s": 0.0319
+    },
+    "normalization": {
+      "clip_actions": 4.0,
+      "clip_observations": 100.0,
+      "obs_scales": {
+        "ang_vel": 0.25,
+        "dof_pos": 1.0,
+        "dof_vel": 0.05,
+        "height_measurements": 5.0,
+        "lin_vel": 2.0,
+        "yaw_rate_error_mean": 4.0
+      }
+    }
+  },
+  "native_prior_sha256": "ec621cb1bf18e368aa4cca1146390526f68261cab3ca03b44fa18b09b7f12365",
+  "feedback_residual_limit": 0.35,
+  "external_velocity_public": true,
+  "public_extra": [
+    "motion_goal:3",
+    "ramped_external_command:3",
+    "localized_heading_frame_velocity:2",
+    "motion_amplitude:1"
+  ],
+  "teacher_context_frozen": true,
+  "low_speed_legacy_sha256": "b46cb9a7e0caad5873c10b12da10eadc5b0fdb25b19864a476936c5f1a7c4b27",
+  "fast_gate_forward_m_s": [
+    0.35,
+    0.45
+  ],
+  "balance_archive_sha256": "bf73601643ee422ff8299b40b275034418f4cac6d6564f9fd1035c6458eafd77",
+  "balance_variant": 2,
+  "neural_residual_limit": 0.1,
+  "low_speed_neural_limit": 0.05,
+  "balance_feedback_limit": 1.0,
+  "balance_temporal": true,
+  "balance_input": "public IMU/joints/commands and corrected planar localization velocity",
+  "feedback_samples_sha256": "1befc2f5fd6a466556ce77ead5a27e077bcc82abf7eb5670f56f0fab9f4777bf",
+  "anchor_target": "qualified fast expert; frozen validated V3 public policy below the fast gate",
+  "rough_ground": {
+    "amplitude_m": 0.003,
+    "exact_fast_fraction": 0.1,
+    "fast_cross_yaw_damping": 0.0,
+    "fast_cross_yaw_gain": 0.0,
+    "fast_cross_yaw_limit": 0.07,
+    "flat_stride": 4,
+    "grid_m": 0.1,
+    "handoff_tolerance_s": 0.02,
+    "rough_amp_weight": 0.5,
+    "spawn_jitter_m": 1.0,
+    "terrain_seed": 18051,
+    "wavelengths_m": [
+      0.44,
+      0.67,
+      1.05,
+      1.62
+    ]
+  },
+  "rough_amp_replay": "learn discriminator from flat rollouts only",
+  "transition_training": {
+    "body_rate_free_rad_s": 0.35,
+    "sequence_fraction": 0.5,
+    "sequences": [
+      [
+        [
+          0.18,
+          0.0,
+          0.0
+        ],
+        [
+          0.5,
+          0.0,
+          0.0
+        ],
+        [
+          0.25,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      [
+        [
+          0.25,
+          0.0,
+          0.0
+        ],
+        [
+          0.5,
+          0.0,
+          0.0
+        ],
+        [
+          0.18,
+          0.0,
+          0.0
+        ],
+        [
+          -0.15,
+          0.0,
+          0.0
+        ]
+      ],
+      [
+        [
+          -0.15,
+          0.0,
+          0.0
+        ],
+        [
+          -0.3,
+          0.0,
+          0.0
+        ],
+        [
+          -0.15,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      [
+        [
+          0.0,
+          0.1,
+          0.0
+        ],
+        [
+          0.0,
+          0.2,
+          0.0
+        ],
+        [
+          0.0,
+          -0.1,
+          0.0
+        ],
+        [
+          0.0,
+          -0.2,
+          0.0
+        ]
+      ],
+      [
+        [
+          0.0,
+          0.0,
+          0.4
+        ],
+        [
+          0.0,
+          0.0,
+          0.6
+        ],
+        [
+          0.0,
+          0.0,
+          -0.4
+        ],
+        [
+          0.0,
+          0.0,
+          -0.6
+        ]
+      ],
+      [
+        [
+          0.15,
+          0.08,
+          0.0
+        ],
+        [
+          0.15,
+          -0.08,
+          0.0
+        ],
+        [
+          0.2,
+          0.0,
+          0.3
+        ],
+        [
+          0.2,
+          0.0,
+          -0.3
+        ]
+      ]
+    ],
+    "settling_tail_s": 0.35
+  },
+  "transition_control": {
+    "entry_goal_lead_m_s": 0.1,
+    "settled_bias_ramp_s": 1.0,
+    "amplitude_min": 0.0,
+    "settled_bias_m_s": 0.08505223614956148,
+    "acceleration_bias_m_s": 0.08505223614956148,
+    "cross_gain": 2.7462297899900707,
+    "handoff_phase": 0.20948860929248975,
+    "accelerate_s": 4.7,
+    "brake_s": 1.55,
+    "cross_damping": 0.40952201945199107,
+    "handoff_window": 0.14325279126097676,
+    "ramp_start_phase": 0.2047688184227424,
+    "brake_start_phase": 0.025,
+    "ramp_waypoint_m_s": 0.305,
+    "ramp_waypoint_hold_s": 0.22,
+    "ramp_waypoint_fraction": 0.37,
+    "contact_phase_gain_hz": 0.0,
+    "contact_phase_offset_cycles": 0.0,
+    "coordination": {
+      "mirror_share": 0.5,
+      "fast_balance": 0.4,
+      "handoff_cost": 0.12
+    },
+    "coordination_fast_cadence": 1.045,
+    "training_start_forward_m_s": 0.5,
+    "coordination_goal_slew_m_s2": 0.32,
+    "settled_handoff": {
+      "max_foot_speed_m_s": 0.08,
+      "min_normal_force_n": 3.0,
+      "dwell_s": 0.04,
+      "recent_touchdown_s": 0.16
+    },
+    "drag_recovery": {
+      "min_foot_speed_m_s": 0.08,
+      "min_normal_force_n": 3.0,
+      "dwell_s": 0.06,
+      "hold_s": 0.22,
+      "forward_cap_m_s": 0.34,
+      "min_drag_distance_m": 0.055
+    },
+    "lateral_direction_tracking": {
+      "longitudinal_brake_accel_m_s2": 1.2,
+      "position_gain": 1.2,
+      "velocity_damping": 0.2,
+      "correction_limit_m_s": 0.08
+    }
+  },
+  "transition_seed_trust": {
+    "coefficient": 4.0,
+    "deadband": 0.02,
+    "sampling_std_max": 0.035
+  },
+  "fast_transition_amp": "matched acceleration and braking with independent discriminator",
+  "transition_reference_sha256": "03c404705644440d8e33b996e4e4812af2407d36a12d95f50d352b93cf5a896a",
+  "transition_reference_rows": 1000,
+  "mixed_terrain": {
+    "blend_width_m": 1.0,
+    "names": [
+      "flat",
+      "wave",
+      "random",
+      "slope"
+    ],
+    "origins_xy": [
+      [
+        38.0,
+        0.0
+      ],
+      [
+        0.0,
+        -12.0
+      ],
+      [
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        12.0
+      ]
+    ],
+    "random_amp_m": 0.012,
+    "random_seed": 18052,
+    "random_spacing_m": 0.4,
+    "rough_band_half_width_m": 6.0,
+    "slope_deg": 4.0,
+    "slope_period_m": 8.0
+  },
+  "input": "public history only, newest frame first",
+  "input_shape": [
+    null,
+    1029
+  ],
+  "output_shape": [
+    null,
+    12
+  ],
+  "public_frame": [
+    "gyro*.25:3",
+    "gravity:3",
+    "command*[2,2,.25]:3",
+    "q-default:12",
+    "dq*.05:12",
+    "previous_clipped_action:12",
+    "clock_sin_cos:2",
+    "stride_mean_yaw_error*4:1",
+    "heading_sin_cos_minus1:2",
+    "gait_enable:1"
+  ],
+  "control": {
+    "action_scale": 0.25,
+    "action_scale_by_joint": {
+      "hip": 0.15,
+      "thigh": 0.25,
+      "calf": 0.25
+    },
+    "control_type": "P",
+    "damping": {
+      "hip": 1.0,
+      "thigh": 1.0,
+      "calf": 1.0
+    },
+    "decimation": 8,
+    "stiffness": {
+      "hip": 40.0,
+      "thigh": 40.0,
+      "calf": 40.0
+    }
+  },
+  "actuator": {
+    "closed_loop_delay_s": 0.04,
+    "continuous_torque_nm": 6.0,
+    "control_dt_s": 0.02,
+    "coulomb_friction_nm": 0.156,
+    "friction_smoothing_rad_s": 0.05,
+    "peak_torque_limit_nm": 14.0,
+    "response_gain": 0.928,
+    "response_update_dt_s": 0.005,
+    "runtime_dof_order": [
+      "FL_hip_joint",
+      "FL_thigh_joint",
+      "FL_calf_joint",
+      "FR_hip_joint",
+      "FR_thigh_joint",
+      "FR_calf_joint",
+      "RL_hip_joint",
+      "RL_thigh_joint",
+      "RL_calf_joint",
+      "RR_hip_joint",
+      "RR_thigh_joint",
+      "RR_calf_joint"
+    ],
+    "target_acceleration_limit_rad_s2": {
+      "hip": 60.0,
+      "thigh": 78.0,
+      "calf": 96.0
+    },
+    "target_rate_limit_rad_s": {
+      "hip": 2.0,
+      "thigh": 2.6,
+      "calf": 3.2
+    },
+    "time_constant_s": 0.0319
+  },
+  "normalization": {
+    "clip_actions": 4.0,
+    "clip_observations": 100.0,
+    "obs_scales": {
+      "ang_vel": 0.25,
+      "dof_pos": 1.0,
+      "dof_vel": 0.05,
+      "height_measurements": 5.0,
+      "lin_vel": 2.0,
+      "yaw_rate_error_mean": 4.0
+    }
+  },
+  "gait": {
+    "expert_command_scale": [
+      0.28,
+      0.1,
+      0.4
+    ],
+    "fast_stance_ratio": 0.54,
+    "foot_radius_m": 0.02,
+    "period_s": 0.5,
+    "randomize_phase_on_reset": false,
+    "stance_ratio": 0.68,
+    "swing_clearance_m": 0.035
+  },
+  "history_reset": "repeat first frame for all 20 slots",
+  "heading_target": "reset to IMU yaw; integrate commanded wz at 50 Hz; wrap target-yaw to [-pi,pi]",
+  "default_joint_angles": {
+    "FR_hip_joint": 0.0,
+    "FR_thigh_joint": 0.41428,
+    "FR_calf_joint": -1.28031,
+    "FL_hip_joint": 0.0,
+    "FL_thigh_joint": -0.41428,
+    "FL_calf_joint": 1.28031,
+    "RR_hip_joint": 0.0,
+    "RR_thigh_joint": 0.41428,
+    "RR_calf_joint": -1.28031,
+    "RL_hip_joint": 0.0,
+    "RL_thigh_joint": -0.41428,
+    "RL_calf_joint": 1.28031
+  },
+  "training_objective": "v3_omni_direction_robust",
+  "deployment_requires_path_controller": true,
+  "path_controller": {
+    "gains": {
+      "filter_tau_s": 0.3,
+      "yaw_damping": 0.1,
+      "cross_damping": 0.2,
+      "cross_gain": 1.2,
+      "heading_gain": 3.0,
+      "lateral_limit_m_s": 0.08,
+      "lateral_acceleration": 0.3,
+      "yaw_acceleration": 0.8,
+      "straight_along_gain": 0.0,
+      "straight_speed_damping": 0.0,
+      "arc_left_bias": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "arc_right_bias": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "transverse_cross_gain": 1.2,
+      "nonforward_heading_integral_gain": 0.25,
+      "output_yaw_limit_rad_s": 1.1,
+      "output_lateral_limit_m_s": 0.3,
+      "forward_heading_integral_gain": 0.25,
+      "left_command_scale": 1.0,
+      "turn_position_gain": 1.0,
+      "nonforward_yaw_limit_rad_s": 0.25
+    },
+    "pose": "Externally corrected planar localization, including its latency/noise contract"
+  },
+  "phase_clock": {
+    "continuous": true,
+    "selected_from_user_target": false,
+    "frequencies_hz": [
+      2.0,
+      2.0833332538604736,
+      1.923076868057251,
+      2.0,
+      2.0,
+      2.0,
+      2.0833332538604736,
+      1.923076868057251,
+      2.0,
+      2.0,
+      2.0,
+      1.923076868057251,
+      1.923076868057251,
+      1.923076868057251,
+      2.0,
+      2.0,
+      2.0,
+      2.0,
+      2.0,
+      1.923076868057251,
+      2.0,
+      2.0833332538604736,
+      2.0833332538604736,
+      2.0,
+      2.0,
+      2.0,
+      2.0,
+      2.0,
+      2.0,
+      1.923076868057251,
+      2.0,
+      2.0,
+      2.0,
+      2.0,
+      2.0,
+      2.0,
+      2.0,
+      0.0,
+      2.0,
+      2.0,
+      2.0,
+      2.0,
+      2.0
+    ],
+    "commands": [
+      [
+        0.20000000298023224,
+        0.0,
+        0.30000001192092896
+      ],
+      [
+        0.20000000298023224,
+        0.0,
+        -0.30000001192092896
+      ],
+      [
+        -0.15000000596046448,
+        0.0,
+        0.30000001192092896
+      ],
+      [
+        -0.25,
+        0.0,
+        0.30000001192092896
+      ],
+      [
+        -0.15000000596046448,
+        0.0,
+        -0.30000001192092896
+      ],
+      [
+        -0.25,
+        0.0,
+        -0.30000001192092896
+      ],
+      [
+        -0.15000000596046448,
+        0.07999999821186066,
+        0.0
+      ],
+      [
+        -0.25,
+        0.07999999821186066,
+        0.0
+      ],
+      [
+        -0.07999999821186066,
+        0.0,
+        0.0
+      ],
+      [
+        -0.15000000596046448,
+        0.0,
+        0.0
+      ],
+      [
+        -0.20000000298023224,
+        0.0,
+        0.0
+      ],
+      [
+        -0.25,
+        0.0,
+        0.0
+      ],
+      [
+        -0.30000001192092896,
+        0.0,
+        0.0
+      ],
+      [
+        -0.3499999940395355,
+        0.0,
+        0.0
+      ],
+      [
+        -0.15000000596046448,
+        -0.07999999821186066,
+        0.0
+      ],
+      [
+        0.15000000596046448,
+        0.07999999821186066,
+        0.0
+      ],
+      [
+        0.30000001192092896,
+        0.07999999821186066,
+        0.0
+      ],
+      [
+        0.15000000596046448,
+        0.0,
+        0.0
+      ],
+      [
+        0.20000000298023224,
+        0.0,
+        0.0
+      ],
+      [
+        0.25,
+        0.0,
+        0.0
+      ],
+      [
+        0.30000001192092896,
+        0.0,
+        0.0
+      ],
+      [
+        0.3499999940395355,
+        0.0,
+        0.0
+      ],
+      [
+        0.5,
+        0.0,
+        0.0
+      ],
+      [
+        0.15000000596046448,
+        -0.07999999821186066,
+        0.0
+      ],
+      [
+        0.30000001192092896,
+        -0.07999999821186066,
+        0.0
+      ],
+      [
+        0.0,
+        -0.10000000149011612,
+        -0.30000001192092896
+      ],
+      [
+        0.0,
+        -0.10000000149011612,
+        0.30000001192092896
+      ],
+      [
+        0.0,
+        0.10000000149011612,
+        -0.30000001192092896
+      ],
+      [
+        0.0,
+        0.10000000149011612,
+        0.30000001192092896
+      ],
+      [
+        0.0,
+        0.05000000074505806,
+        0.0
+      ],
+      [
+        0.0,
+        0.10000000149011612,
+        0.0
+      ],
+      [
+        0.0,
+        0.15000000596046448,
+        0.0
+      ],
+      [
+        0.0,
+        0.20000000298023224,
+        0.0
+      ],
+      [
+        0.0,
+        -0.05000000074505806,
+        0.0
+      ],
+      [
+        0.0,
+        -0.10000000149011612,
+        0.0
+      ],
+      [
+        0.0,
+        -0.15000000596046448,
+        0.0
+      ],
+      [
+        0.0,
+        -0.20000000298023224,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.20000000298023224
+      ],
+      [
+        0.0,
+        0.0,
+        0.4000000059604645
+      ],
+      [
+        0.0,
+        0.0,
+        0.6000000238418579
+      ],
+      [
+        0.0,
+        0.0,
+        -0.20000000298023224
+      ],
+      [
+        0.0,
+        0.0,
+        -0.4000000059604645
+      ]
+    ],
+    "offsets": [
+      -0.07999999821186066,
+      -0.04500000178813934,
+      -0.03999999910593033,
+      -0.07999999821186066,
+      -0.07999999821186066,
+      -0.019999999552965164,
+      -0.04500000178813934,
+      -0.07999999821186066,
+      -0.07999999821186066,
+      -0.07999999821186066,
+      -0.07999999821186066,
+      -0.03999999910593033,
+      -0.03999999910593033,
+      -0.03999999910593033,
+      -0.07999999821186066,
+      -0.019999999552965164,
+      -0.07999999821186066,
+      -0.07999999821186066,
+      -0.019999999552965164,
+      -0.03999999910593033,
+      -0.07999999821186066,
+      -0.04500000178813934,
+      -0.04500000178813934,
+      -0.07999999821186066,
+      -0.019999999552965164,
+      -0.07999999821186066,
+      -0.019999999552965164,
+      -0.07999999821186066,
+      -0.019999999552965164,
+      -0.03999999910593033,
+      -0.019999999552965164,
+      -0.019999999552965164,
+      -0.07999999821186066,
+      -0.1599999964237213,
+      -0.1599999964237213,
+      -0.07999999821186066,
+      -0.1599999964237213,
+      0.3199999928474426,
+      -0.07999999821186066,
+      -0.07999999821186066,
+      -0.07999999821186066,
+      -0.07999999821186066,
+      -0.07999999821186066
+    ]
+  },
+  "user_command_curriculum": [
+    [
+      -0.2,
+      0.3,
+      0.1,
+      0.4
+    ],
+    [
+      -0.3,
+      0.5,
+      0.2,
+      0.6
+    ]
+  ],
+  "actuator_limits_increased": false,
+  "native_temporal_knots": true,
+  "requires_corrected_external_velocity": true,
+  "expert_anchor_at_training_only": true,
+  "fast_cross_yaw_feedback": {
+    "gain_rad_s_per_m": 2.0,
+    "limit_rad_s": 0.12,
+    "enabled_with_speed_feedback": true
+  },
+  "speed_feedback_enabled": true,
+  "speed_feedback": {
+    "proportional": 0.5,
+    "integral": 0.5,
+    "filter_tau_s": 0.3,
+    "correction_limit": 0.2,
+    "correction_acceleration": 0.3,
+    "output_x_limit": 0.9
+  },
+  "synchronized_transition_controller_required": true,
+  "model_id": "urdf4_transition_250_lateral_fix",
+  "torchscript_sha256": "60dbcdd85f0c2d71d49f40d7665e9f24d1065c71a39fb8c80554cfdeb02e635c",
+  "checkpoint_sha256": "2fd911d70c4615a8bd19d8a5de9baad615f22182bcb7d7e76b0d5b9ef00898c1",
+  "source": {
+    "git_commit": "578d609e1ce2bb87ce2ba0d0dfabde2bfa5a4acf",
+    "checkpoint": "artifacts/urdf4_drag_recovery_KWiMkb/lateral_fix_3uYBio/prepared/model_0.pt",
+    "checkpoint_iter": 0,
+    "training_checkpoint": "artifacts/urdf4_settled_train_20261202_195258/model_250.pt",
+    "training_iter": 250,
+    "training_checkpoint_sha256": "de179c680a5aebc447e3916fb87eac4aad4ebaed81a49951bc6ccdac12222a25",
+    "training_task": "urdf4_mixed_terrain_experiment",
+    "validation_seed": 1,
+    "urdf": "unitree_rl_gym/resources/robots/urdf4/urdf/urdf4_rs01.urdf",
+    "sim2sim": "mujoko/urdf4_amp/sim2sim_transition.py"
+  },
+  "deployment": {
+    "runtime": "TorchScript CPU",
+    "input_name": "history",
+    "output_name": null,
+    "dtype": "float32",
+    "modes": [
+      "check",
+      "shadow_replay",
+      "read_only"
+    ],
+    "motion_enabled": false,
+    "missing_for_motion": [
+      "validated_joint_mapping_and_calibration",
+      "aligned_world_base_position_yaw_velocity",
+      "validated_foot_contact_planar_velocity_and_normal_load",
+      "validated_RS01_limits_and_installed_firmware",
+      "on_target_timing_and_protection"
+    ]
+  }
+}

@@ -1,0 +1,132 @@
+{
+  "model_id": "urdf4_transition_250_lateral_fix",
+  "compatibility": {
+    "gym_dog_base": "578d609e1ce2bb87ce2ba0d0dfabde2bfa5a4acf",
+    "zhenji_dog_firmware_source": "651fec3fd619c5e19abd78b877917441b461e329",
+    "protocol": "LZC2 v2 LIVE",
+    "capabilities_hex": "0x01fe",
+    "supported_modes": [
+      "check",
+      "shadow_replay",
+      "read_only"
+    ],
+    "motion_enabled": false
+  },
+  "source": {
+    "git_commit": "578d609e1ce2bb87ce2ba0d0dfabde2bfa5a4acf",
+    "checkpoint": "artifacts/urdf4_drag_recovery_KWiMkb/lateral_fix_3uYBio/prepared/model_0.pt",
+    "checkpoint_iter": 0,
+    "training_checkpoint": "artifacts/urdf4_settled_train_20261202_195258/model_250.pt",
+    "training_iter": 250,
+    "training_checkpoint_sha256": "de179c680a5aebc447e3916fb87eac4aad4ebaed81a49951bc6ccdac12222a25",
+    "training_task": "urdf4_mixed_terrain_experiment",
+    "validation_seed": 1,
+    "urdf": "unitree_rl_gym/resources/robots/urdf4/urdf/urdf4_rs01.urdf",
+    "sim2sim": "mujoko/urdf4_amp/sim2sim_transition.py"
+  },
+  "checkpoint_sha256": "2fd911d70c4615a8bd19d8a5de9baad615f22182bcb7d7e76b0d5b9ef00898c1",
+  "files": [
+    {
+      "path": "zhenji/README_URDF4_LZC2.md",
+      "change": "新增",
+      "source": "主代理",
+      "sha256": "9599e0a5fad0a0770324f950b8b8b53cea5344215326e006cce3422d8e6a1cb8"
+    },
+    {
+      "path": "zhenji/URDF4_LZC2_PARITY.json",
+      "change": "新增",
+      "source": "主代理",
+      "sha256": "af816333d126b915e06237863415c62a3984ed503f68c0bc6f8369596946f07a"
+    },
+    {
+      "path": "zhenji/URDF4_LZC2_SIGNALS.md",
+      "change": "新增",
+      "source": "主代理",
+      "sha256": "542ba88d806994712d1319f04038755347110666183b1447acb8e00f7ced714a"
+    },
+    {
+      "path": "zhenji/URDF4_LZC2_VALIDATION.md",
+      "change": "新增",
+      "source": "主代理",
+      "sha256": "44146235218423d4202b0f4a25995f85f71c4f287015efe11d6368b0e4b30275"
+    },
+    {
+      "path": "zhenji/jetson_motor_service/closed_loop/urdf4_readonly.py",
+      "change": "新增",
+      "source": "只读通信子代理",
+      "sha256": "24e6769c211ff1397a92b5532cbece567490eb6a758a7e964f0eed7fe912bad2"
+    },
+    {
+      "path": "zhenji/jetson_motor_service/tests/test_urdf4_lzc2_native_run.py",
+      "change": "新增",
+      "source": "主代理",
+      "sha256": "e530af65a4810624f72b04ed187871777cd9cf8d994db302b86e8076ea7113c2"
+    },
+    {
+      "path": "zhenji/jetson_motor_service/tests/test_urdf4_readonly.py",
+      "change": "新增",
+      "source": "只读通信子代理",
+      "sha256": "6101ec60027c5adc5c0642677735713db6835e8599da980b3ba6f998c5d83a1f"
+    },
+    {
+      "path": "zhenji/mydog_ros2_ws/src/mydog_policy/launch/urdf4_lzc2.launch.py",
+      "change": "新增",
+      "source": "主代理",
+      "sha256": "067a46b75408bd78f146e4307571bbe2b236f7e7f249df5d4095cd1fbb3607af"
+    },
+    {
+      "path": "zhenji/mydog_ros2_ws/src/mydog_policy/mydog_policy/urdf4_lzc2_node.py",
+      "change": "新增",
+      "source": "主代理",
+      "sha256": "939ce61775fb26cd0c713174d626fe87e97a86f47a1f567d8bc7c12592e711dc"
+    },
+    {
+      "path": "zhenji/mydog_ros2_ws/src/mydog_policy/mydog_policy/urdf4_lzc2_policy.py",
+      "change": "新增",
+      "source": "影子推理子代理",
+      "sha256": "703a623bb7ecd7203d0167110cfb5be1d0b371ee8afdb148676ef7f1735a7ee3"
+    },
+    {
+      "path": "zhenji/mydog_ros2_ws/src/mydog_policy/resource/urdf4_lzc2/model_contract.json",
+      "change": "新增",
+      "source": "主代理",
+      "sha256": "8f645a9a3dc0dec423dbbc3829a07d40238d58c1c89cb9815b5122db234f7bdc"
+    },
+    {
+      "path": "zhenji/mydog_ros2_ws/src/mydog_policy/resource/urdf4_lzc2/student.pt",
+      "change": "新增",
+      "source": "主代理",
+      "sha256": "60dbcdd85f0c2d71d49f40d7665e9f24d1065c71a39fb8c80554cfdeb02e635c"
+    },
+    {
+      "path": "zhenji/mydog_ros2_ws/src/mydog_policy/setup.py",
+      "change": "修改",
+      "source": "主代理",
+      "sha256": "6430aa08bc10806f69a434358ff39ed7761ab1be66cda30cb1465d07d4a84af0"
+    },
+    {
+      "path": "zhenji/mydog_ros2_ws/src/mydog_policy/test/data/urdf4_lzc2_flat_omni.npz",
+      "change": "新增",
+      "source": "主代理",
+      "sha256": "1e75ed39bdc2ac440786cd37ea8c959be0a0e178be9ceda5accd0956a3ff8c0e"
+    },
+    {
+      "path": "zhenji/mydog_ros2_ws/src/mydog_policy/test/test_urdf4_lzc2_policy.py",
+      "change": "新增",
+      "source": "影子推理子代理",
+      "sha256": "3c81663bf018100067f3f71abe09cf6118430fc844b543b47ecb2bff9f211cd0"
+    },
+    {
+      "path": "zhenji/mydog_ros2_ws/src/mydog_policy/tools/urdf4_lzc2_parity.py",
+      "change": "新增",
+      "source": "影子推理子代理",
+      "sha256": "39b8cefa72642830585cfd1d76447f7c7dfbe9aaa93bf5394f895fcec3e98374"
+    }
+  ],
+  "manifest": {
+    "path": "zhenji/URDF4_LZC2_MANIFEST.json",
+    "change": "新增",
+    "source": "主代理"
+  },
+  "review": "独立审查定位并复核了采样末尾状态、反馈去重及 ROS 启动退出码三项问题"
+}
