@@ -1458,5 +1458,30 @@
       -0.4296390509826431
     ]
   ],
-  "fast_ramp_s": 4.0
+  "fast_ramp_s": 4.0,
+  "onnx": {
+    "file": "student.onnx",
+    "sha256": "9790f8d66b5c5d85809ea1d26170a1d77510eb8d0998d90bbb054a486de54458",
+    "source_torchscript_sha256": "60dbcdd85f0c2d71d49f40d7665e9f24d1065c71a39fb8c80554cfdeb02e635c",
+    "opset": 17,
+    "provider": "CPUExecutionProvider",
+    "intra_op_threads": 1,
+    "inter_op_threads": 1,
+    "input": {
+      "name": "public_obs",
+      "shape": [
+        1,
+        1029
+      ],
+      "dtype": "float32"
+    },
+    "output": {
+      "name": "action",
+      "shape": [
+        1,
+        12
+      ],
+      "dtype": "float32"
+    }
+  }
 }

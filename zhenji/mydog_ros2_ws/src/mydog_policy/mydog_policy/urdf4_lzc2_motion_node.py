@@ -67,7 +67,7 @@ def main():
 
     try:
         params = node.declare_parameters('', [
-            ('enable_motion', False), ('mode', 'jog'), ('profile', ''), ('motor_id', ''), ('jog_travel_rad', .05),
+            ('enable_motion', False), ('mode', 'policy'), ('profile', ''), ('motor_id', ''), ('jog_travel_rad', .05),
             ('speed_hz', 10_000_000), ('gap_us', 80), ('imu_device', '/dev/myimu'), ('ready_timeout_s', 10.),
         ])
         options = {parameter.name: parameter.value for parameter in params}
@@ -108,13 +108,14 @@ def main():
             elif mode == 'policy':
                 import torch
                 from closed_loop.bench_io import ImuReader
-                from .urdf4_lzc2_policy import ShadowPolicy
+                from .urdf4_lzc2_onnx import OnnxPolicy
 
                 torch.set_num_threads(1)
-                policy = ShadowPolicy(models / 'student.pt', contract_path)
+                policy = OnnxPolicy(models / 'student.onnx', contract_path)
                 controller = PolicyControl(profile, inputs, policy)
                 imu = ImuReader(options['imu_device'])
                 resources.callback(imu.close)
+                node.get_logger().info(f'ONNX policy verified: {policy.model_sha256}. All twelve policy joints mapped.')
             callbacks = Thread(target=spin, name='urdf4-ros-input', daemon=True)
             callbacks.start()
             node.get_logger().info(f'Starting active {mode} control. Keep publishing commands; use ~/stop to stop.')

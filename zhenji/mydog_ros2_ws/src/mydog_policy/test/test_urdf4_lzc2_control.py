@@ -13,7 +13,7 @@ from closed_loop.urdf4_motion import InputUnavailable
 from mydog_policy.urdf4_lzc2_control import JogControl, JointControl, MotionInputs, PolicyControl
 from mydog_policy.urdf4_lzc2_motion_config import MOTOR_IDS, MotionProfile
 from mydog_policy.urdf4_lzc2_motion_node import parse_joint_targets
-from mydog_policy.urdf4_lzc2_policy import ShadowPolicy
+from mydog_policy.urdf4_lzc2_onnx import OnnxPolicy
 
 
 MODELS = Path(__file__).resolve().parents[1]/'resource/urdf4_lzc2'
@@ -94,7 +94,7 @@ class MotionControlTests(unittest.TestCase):
 
         torch.set_num_threads(1)
         profile, inbox = self._profile('policy'), MotionInputs()
-        policy = ShadowPolicy(MODELS/'student.pt', MODELS/'model_contract.json')
+        policy = OnnxPolicy(MODELS/'student.onnx', MODELS/'model_contract.json')
         control = PolicyControl(profile, inbox, policy)
         actual = profile.zero+profile.sign*control.motion.default
         observed, latest = make_feedback(actual)

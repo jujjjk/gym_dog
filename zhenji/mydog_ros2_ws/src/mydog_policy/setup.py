@@ -39,7 +39,7 @@ setup(
         ),
         (
             "share/" + package_name + "/models/urdf4_lzc2",
-            ["resource/urdf4_lzc2/student.pt", "resource/urdf4_lzc2/model_contract.json",
+            ["resource/urdf4_lzc2/student.onnx", "resource/urdf4_lzc2/student.pt", "resource/urdf4_lzc2/model_contract.json",
              "resource/urdf4_lzc2/motion_profile.example.json"],
         ),
     ],

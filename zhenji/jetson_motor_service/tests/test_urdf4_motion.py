@@ -191,6 +191,8 @@ def test_absolute_fifty_hz_and_history_only_after_fresh_motor_confirmation(rig, 
     controller.wait_count = 1
     result = run(controller, stop_requested=lambda: controller.commits == 5)
     assert controller.primes == 3 and result['confirmed_cycles'] == result['last_confirmed_seq'] == 5
+    assert result['last_confirmed_tx_masks_by_board'] == {'0xA1': 63, '0xB1': 63}
+    assert result['min_host_commit_ack_margin_us'] == 10_500
     assert result['stopped_feedback_confirmed'] and not result['uncertain']
     assert coordinator.torque_limit_nm == 14 and coordinator.gains == (40, 1)
     assert capsys.readouterr().out.count('LZC2 ARMED:') == 1
@@ -306,6 +308,7 @@ def test_one_motor_uses_one_mask_bit_and_all_board_transactions(rig):
     assert coordinator.masks == {0xa1: 0, 0xb1: 1}
     assert coordinator.torque_limit_nm == 1. and coordinator.gains == (3., .15)
     assert result['motor_ids'] == (0x31,) and result['confirmed_cycles'] == 5
+    assert result['last_confirmed_tx_masks_by_board'] == {'0xA1': 0, '0xB1': 1}
     assert result['stopped_feedback_confirmed']
     assert coordinator.latest[0x31]['action_seq'] == 5
     assert all(data['action_seq'] == 0 for motor, data in coordinator.latest.items() if motor != 0x31)

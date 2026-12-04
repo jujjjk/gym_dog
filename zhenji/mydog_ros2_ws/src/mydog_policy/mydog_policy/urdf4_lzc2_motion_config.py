@@ -5,9 +5,10 @@ import json
 from pathlib import Path
 
 import numpy as np
+from closed_loop.protocol import IDS
 
 
-MOTOR_IDS = (0x11, 0x12, 0x13, 0x21, 0x22, 0x23, 0x31, 0x32, 0x33, 0x41, 0x42, 0x43)
+MOTOR_IDS = tuple(motor for ids in IDS.values() for motor in ids)
 
 
 class MotionProfile:
@@ -33,7 +34,7 @@ class MotionProfile:
         if mode == 'policy':
             spec = data['policy']
             by_joint = {m['joint']: motor for motor, m in by_id.items()}
-            if set(by_joint) != set(model_contract['joint_order']):
+            if len(by_joint) != len(MOTOR_IDS) or set(by_joint) != set(model_contract['joint_order']):
                 raise ValueError('Policy mode requires the twelve calibrated URDF4 joints')
             self.motor_ids = tuple(by_joint[joint] for joint in model_contract['joint_order'])
             self.sign = np.array([by_id[i]['sign'] for i in self.motor_ids], dtype=np.float32)

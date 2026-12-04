@@ -16,7 +16,7 @@ def require_success(event, _context):
 
 def generate_launch_description():
     arguments = {
-        'enable_motion': ('false', bool), 'mode': ('jog', str), 'profile': ('', str),
+        'enable_motion': ('false', bool), 'mode': ('policy', str), 'profile': ('', str),
         'motor_id': ('', str), 'jog_travel_rad': ('0.05', float),
         'speed_hz': ('10000000', int), 'gap_us': ('80', int), 'imu_device': ('/dev/myimu', str),
         'ready_timeout_s': ('10.0', float),

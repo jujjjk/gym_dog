@@ -1,6 +1,6 @@
 # URDF4 横移模型的实机信号
 
-适用模型为 `urdf4_transition_250_lateral_fix`。以安装包的 `models/urdf4_lzc2/model_contract.json` 为准。控制周期 20 ms，输入为 `float32[1,1029]`，输出为 `float32[1,12]`。导出的 TorchScript student 含推理需要的内部模型。每帧 51 维，最近帧在前，共 20 帧。首次用首帧填满历史，再拼接九维过渡状态。截断范围和各字段顺序见合同的 `normalization`、`public_frame` 与 `public_extra`。命令采用机身系 `vx, vy, wz`，协议电机编号采用双板自己的六通道顺序。
+适用模型为 `urdf4_transition_250_lateral_fix`。以安装包的 `models/urdf4_lzc2/model_contract.json` 为准。控制周期 20 ms，正式 ONNX 输入为 `float32[1,1029]`，输出为 `float32[1,12]`。原 TorchScript student 用于对照。每帧 51 维，最近帧在前，共 20 帧。首次用首帧填满历史，再拼接九维过渡状态。截断范围和各字段顺序见合同的 `normalization`、`public_frame` 与 `public_extra`。命令采用机身系 `vx, vy, wz`，协议电机编号采用双板自己的六通道顺序。
 
 | 模型或外围控制器需求 | 已有信号和坐标 | 当前缺口与验证方法 |
 | --- | --- | --- |

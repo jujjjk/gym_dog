@@ -96,10 +96,13 @@ def run_motion(*, speed_hz, gap_us, torque_limit_nm, kp, kd, motor_ids, imu, con
         raise ValueError('Select at least one valid LZC2 motor ID without duplicates')
     masks = {board: sum(1 << slot for slot, motor in enumerate(ids) if motor in selected)
              for board, ids in IDS.items()}
+    mask_report = {f'0x{board:02X}': mask for board, mask in masks.items()}
     evidence = dict(confirmed_cycles=0, last_confirmed_seq=0, uncertain=False,
                     arm_acknowledged=False, candidate_unconfirmed=False,
                     stopped_feedback_confirmed=False, protection='not_armed',
-                    motor_ids=tuple(motor for motor in MOTORS if motor in selected))
+                    motor_ids=tuple(motor for motor in MOTORS if motor in selected),
+                    requested_masks_by_board=mask_report, last_confirmed_tx_masks_by_board={},
+                    max_host_observation_and_control_us=0., min_host_commit_ack_margin_us=None)
     if stop_requested():
         return evidence
 
@@ -158,10 +161,17 @@ def run_motion(*, speed_hz, gap_us, torque_limit_nm, kp, kd, motor_ids, imu, con
                 if cycle > 4 and any(coordinator.latest[motor]['mode'] != 2 for motor in selected):
                     raise RuntimeError('Not all selected motors report RUNNING mode')
                 _check_stop(stop_requested)
+                proposal_start = now_us()
                 targets = controller.propose(coordinator.observation(imu), coordinator.latest)
+                proposal_duration = now_us() - proposal_start
+                evidence['max_host_observation_and_control_us'] = max(evidence['max_host_observation_and_control_us'],
+                                                                      proposal_duration)
                 _check_stop(stop_requested)
                 evidence['candidate_unconfirmed'] = True
                 seq = coordinator.submit(targets, cycle=cycle, apply_us=apply_us, deadline_us=deadline_us, kp=kp, kd=kd)
+                margin = deadline_us - now_us()
+                previous_margin = evidence['min_host_commit_ack_margin_us']
+                evidence['min_host_commit_ack_margin_us'] = margin if previous_margin is None else min(margin, previous_margin)
                 _check_stop(stop_requested)
                 if cycle % 4 == 2:
                     coordinator.sync(skip_status=True)
@@ -173,7 +183,8 @@ def run_motion(*, speed_hz, gap_us, torque_limit_nm, kp, kd, motor_ids, imu, con
                     raise RuntimeError('Motor CAN TX sequence mismatch')
                 _check_stop(stop_requested)
                 controller.confirm()
-                evidence.update(confirmed_cycles=cycle, last_confirmed_seq=seq, candidate_unconfirmed=False)
+                evidence.update(confirmed_cycles=cycle, last_confirmed_seq=seq, candidate_unconfirmed=False,
+                                last_confirmed_tx_masks_by_board=mask_report)
                 cycle += 1
         except (_StopRequested, KeyboardInterrupt):
             evidence['uncertain'] = coordinator.uncertain or (arming_started and not evidence['arm_acknowledged'])
