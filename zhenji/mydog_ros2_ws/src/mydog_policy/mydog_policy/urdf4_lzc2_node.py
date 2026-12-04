@@ -17,7 +17,7 @@ def run_diagnostic(mode, model_dir, capture, *, speed_hz, gap_us, samples, imu_d
         contract = policy.contract
         detail = {key: contract[key] for key in ('model_id', 'checkpoint_sha256', 'torchscript_sha256',
                                                  'input_shape', 'output_shape', 'dt')}
-        detail['missing_for_motion'] = contract['deployment']['missing_for_motion']
+        detail['motion_needs_site_validation'] = contract['deployment']['motion_needs_site_validation']
     elif mode == 'shadow_replay':
         if not capture:
             raise ValueError('shadow_replay requires a recorded observation capture')
@@ -27,7 +27,7 @@ def run_diagnostic(mode, model_dir, capture, *, speed_hz, gap_us, samples, imu_d
         torch.set_num_threads(1)
         detail = replay(model_dir / 'student.pt', model_dir / 'model_contract.json', Path(capture))
     else:
-        raise PermissionError('Available modes: check, shadow_replay, read_only. Motion is unavailable.')
+        raise PermissionError('Diagnostic modes: check, shadow_replay, read_only. Use the active motion entry point to drive motors.')
     return {'mode': mode, 'motion_enabled': False, 'detail': detail}
 
 

@@ -6,11 +6,12 @@ control thread. MCU and motor watchdogs remain necessary if the child hangs.
 import gc
 import multiprocessing as mp
 import os
+import signal
 import struct
 import time
 import zlib
-from .protocol import Frame
-from .live_protocol import frame,LIVE
+from .protocol import Frame,IDS
+from .live_protocol import frame,ESTOP,FAULT_HOLD,LIVE
 
 LOCK='/tmp/lingzu_spi_owner.lock'
 
@@ -34,8 +35,75 @@ def realtime(cpu,priority):
     except Exception:applied.append('SCHED_OTHER')
     return '+'.join(applied)
 
-def _worker(connection,speed,gap_us):
+def _exchange(command, devices, gap_s):
+    if isinstance(command, dict):
+        frames = command['frames']
+        previous = None
+        answers = []
+        for board, data in frames:
+            start = time.monotonic_ns()
+            answer = bytes(devices[board].xfer2(list(data)))
+            end = time.monotonic_ns()
+            if previous is not None:
+                answers.append((answer, *previous, end))
+            previous = (start, end)
+            time.sleep(gap_s)
+        board, data = frames[-1]
+        request = Frame.unpack(data)
+        poll = frame(6, board, session=request.session, seq=request.seq).pack()
+        answer = bytes(devices[board].xfer2(list(poll)))
+        answers.append((answer, *previous, time.monotonic_ns()))
+        time.sleep(gap_s)
+        return answers
+
+    board, data, poll, sync_offset = command
+    device = devices[board]
+    if sync_offset is not None:
+        # 按进程内实际写入时刻换算板时钟，保持原 SYNC 偏置及 CRC。
+        data = bytearray(data)
+        struct.pack_into('<I', data, 24, round(time.monotonic_ns() / 1000 + sync_offset) & 0xffffffff)
+        struct.pack_into('<I', data, 92, zlib.crc32(memoryview(data)[:92]) & 0xffffffff)
+        payload = list(data)
+        start = time.monotonic_ns()
+        first = bytes(device.xfer2(payload))
+    else:
+        start = time.monotonic_ns()
+        first = bytes(device.xfer2(list(data)))
+    end = time.monotonic_ns()
+    if poll is not None:
+        time.sleep(gap_s)
+        answer = bytes(device.xfer2(list(poll)))
+        finish = time.monotonic_ns()
+    else:
+        answer, finish = first, end
+    time.sleep(gap_s)
+    return answer, start, end, finish
+
+
+def _emergency_writes(devices, operation, token, gap_s, reply):
+    if type(operation) is not int or operation not in (ESTOP, FAULT_HOLD):
+        raise PermissionError('Emergency SPI permits only ESTOP or FAULT_HOLD')
+    for board in IDS:
+        payload = frame(operation, board, seq=0xf0000000 | (token & 0x0fffffff)).pack()
+        try:
+            # 只发送一帧，丢弃全双工读到的旧回复。另一路 ioctl 错误不跳过本板。
+            devices[board].xfer2(list(payload))
+        except OSError as error:
+            result = dict(attempted=True, write_returned=False, error=ascii(error)[:256])
+        else:
+            result = dict(attempted=True, write_returned=True, error=None)
+        try:
+            reply.send((token, board, result))
+        except (OSError, EOFError):
+            # 调用方已离开时仍尝试向下一板发送保护。
+            pass
+        time.sleep(gap_s)
+
+
+def _worker(connection,emergency_reply,speed,gap_us):
     devices={};lock=None
+    # 父进程捕获 Ctrl+C 并发 STOP，避免前台进程组同时中断独占 SPI 工作进程。
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
     gc.disable() # No cyclic objects in flat SPI loop; avoids 0.5-1 ms GC pauses during SYNC timestamping.
     # SYNC bias in live.py is calibrated for the default-scheduled worker; FIFO here shifts it (fault 13).
     if os.environ.get('LZC2_SPI_RT')=='1':realtime(3,80)
@@ -46,41 +114,27 @@ def _worker(connection,speed,gap_us):
             d=spidev.SpiDev();d.open(bus,0);d.mode=0;d.bits_per_word=8;d.max_speed_hz=speed;devices[board]=d
         time.sleep(.08) # allow slave partial-frame recovery before handshake
         connection.send(('ready',None))
-        xfer1_us=280.0
         gap_s=gap_us/1e6
+        restricted=False
         while True:
             command=connection.recv()
             if command is None:break
-            if isinstance(command,dict):
-                frames=command['frames'];previous=None;answers=[]
-                for board,data in frames:
-                    start=time.monotonic_ns();answer=bytes(devices[board].xfer2(list(data)));end=time.monotonic_ns()
-                    xfer1_us=0.8*xfer1_us+0.2*min(600.0,(end-start)/1000.0)
-                    if previous is not None:answers.append((answer,*previous,end))
-                    previous=(start,end)
-                    time.sleep(gap_s)
-                board,data=frames[-1];f=Frame.unpack(data)
-                answer=bytes(devices[board].xfer2(list(frame(6,board,session=f.session,seq=f.seq).pack())))
-                answers.append((answer,*previous,time.monotonic_ns()))
-                time.sleep(gap_s);connection.send(('ok',answers));continue
-            board,data,poll,sync_offset=command;d=devices[board]
-            if sync_offset is not None:
-                # Patch apply_us + CRC32 in-place (~2 us). Caller supplies clock.offset_us + bias
-                # inside STM32's [-250, +250] us SYNC acceptance window.
-                buf=bytearray(data)
-                struct.pack_into('<I',buf,24,round(time.monotonic_ns()/1000+sync_offset)&0xffffffff)
-                struct.pack_into('<I',buf,92,zlib.crc32(memoryview(buf)[:92])&0xffffffff)
-                data=list(buf)
-                start=time.monotonic_ns();first=bytes(d.xfer2(data));end=time.monotonic_ns()
+            if isinstance(command,dict) and 'emergency' in command:
+                restricted=True
+                token,operation=command['emergency']
+                _emergency_writes(devices,operation,token,gap_s,emergency_reply)
+                continue
+            if restricted:
+                connection.send(('error','SPI worker restricted to emergency requests'))
+                continue
+            try:
+                result=_exchange(command,devices,gap_s)
+            except OSError as exc:
+                # 普通 ioctl 失败后保留当前独占工作进程，只允许向两板发保护。
+                restricted=True
+                connection.send(('error',repr(exc)))
             else:
-                start=time.monotonic_ns();first=bytes(d.xfer2(list(data)));end=time.monotonic_ns()
-            xfer1_us=0.8*xfer1_us+0.2*min(600.0,(end-start)/1000.0)
-            if poll is not None:
-                time.sleep(gap_s)
-                answer=bytes(d.xfer2(list(poll)));finish=time.monotonic_ns()
-            else:answer=first;finish=end
-            time.sleep(gap_s) # slave owns both buffers until it re-arms
-            connection.send(('ok',(answer,start,end,finish)))
+                connection.send(('ok',result))
     except Exception as exc:
         try:connection.send(('error',repr(exc)))
         except Exception:pass
@@ -88,13 +142,16 @@ def _worker(connection,speed,gap_us):
         for d in devices.values():d.close()
         if lock:lock.close()
         connection.close()
+        emergency_reply.close()
 
 class SpiProcess:
     def __init__(self,*,speed_hz=10_000_000,gap_us=80,timeout=.015):
         if not 100_000<=speed_hz<=10_000_000 or not 50<=gap_us<=1000:raise ValueError('SPI configuration')
         ctx=mp.get_context('spawn');self.parent,child=ctx.Pipe();self.timeout=timeout
-        self.process=ctx.Process(target=_worker,args=(child,speed_hz,gap_us),daemon=True)
-        self.failed=False;self.process.start();child.close()
+        self.emergency_rx,emergency_tx=ctx.Pipe(duplex=False)
+        self.process=ctx.Process(target=_worker,args=(child,emergency_tx,speed_hz,gap_us),daemon=True)
+        self.failed=False;self.emergency_token=0
+        self.process.start();child.close();emergency_tx.close()
         if not self.parent.poll(6):self.close();raise TimeoutError('SPI worker startup')
         status,value=self.parent.recv()
         if status!='ready':self.close();raise RuntimeError(value)
@@ -107,7 +164,7 @@ class SpiProcess:
             status,value=self.parent.recv()
             if status!='ok':raise OSError(value)
             return value
-        except Exception:
+        except (Exception,KeyboardInterrupt):
             self.failed=True
             raise
 
@@ -135,8 +192,36 @@ class SpiProcess:
             if status!='ok':raise OSError(values)
             if len(values)!=len(frames):raise RuntimeError('incomplete SPI batch')
             return [self._decode(f,*value) for f,value in zip(frames,values)]
-        except Exception:
+        except (Exception,KeyboardInterrupt):
             self.failed=True;raise
+
+    def emergency_request(self, operation: int) -> dict:
+        """在当前工作进程中各写一帧保护请求，返回主机写入尝试的结果。"""
+        if type(operation) is not int or operation not in (ESTOP, FAULT_HOLD):
+            raise PermissionError('Emergency SPI permits only ESTOP or FAULT_HOLD')
+        self.failed = True
+        self.emergency_token += 1
+        token = self.emergency_token
+        deadline = time.monotonic() + self.timeout
+        results = {}
+        try:
+            self.parent.send({'emergency': (token, operation)})
+            remaining = deadline - time.monotonic()
+            # 单独返回管道隔离受 Ctrl+C 打断的正常接收，令牌区分延迟的保护回复。
+            while remaining > 0 and self.emergency_rx.poll(remaining):
+                received_token, board, result = self.emergency_rx.recv()
+                if received_token == token:
+                    results[board] = result
+                    if len(results) == len(IDS):
+                        return results
+                remaining = deadline - time.monotonic()
+        except (OSError, EOFError) as error:
+            result_error = f'Emergency SPI submission unconfirmed: {error}'
+        else:
+            result_error = 'Emergency SPI submission unconfirmed: no worker result before deadline'
+        for board in IDS.keys() - results.keys():
+            results[board] = dict(attempted=None, write_returned=None, error=result_error)
+        return results
 
     def close(self):
         try:self.parent.send(None)
@@ -144,6 +229,7 @@ class SpiProcess:
         self.process.join(.1)
         if self.process.is_alive():self.process.terminate();self.process.join(.2)
         self.parent.close()
+        self.emergency_rx.close()
 
     def __enter__(self):return self
     def __exit__(self,*_):self.close()

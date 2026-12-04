@@ -102,7 +102,7 @@ class ShadowReplay:
         public = torch.cat((self.history.flatten(), trace["extras"][tick])).unsqueeze(0)
         return public.clamp(-self.obs_limit, self.obs_limit)
 
-    def target(self, raw_action):
+    def preview_target(self, raw_action):
         clipped = np.clip(raw_action, -self.action_limit, self.action_limit)
         desired = self.default + self.action_scale * clipped
         error = desired - self.joint_target
@@ -111,8 +111,10 @@ class ShadowReplay:
         rate = np.clip(self.joint_rate + delta, -self.rate_limit, self.rate_limit)
         next_target = self.joint_target + self.dt * rate
         crossed = error * (desired - next_target) <= 0.
-        self.joint_target = np.where(crossed, desired, next_target)
-        self.joint_rate = np.where(crossed, np.float32(0.), rate)
+        return np.where(crossed, desired, next_target), np.where(crossed, np.float32(0.), rate)
+
+    def target(self, raw_action):
+        self.joint_target, self.joint_rate = self.preview_target(raw_action)
         return self.joint_target
 
 

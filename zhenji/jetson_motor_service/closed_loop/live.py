@@ -268,17 +268,39 @@ class LiveCoordinator:
     def stop_and_verify(self,timeout_us=250000):
         """Best-effort stop followed by fresh stopped feedback; never a fake ACK."""
         self.fault='operator stop'
+        request_errors = {}
         for b in IDS:
-            self._rpc(ESTOP,b,allow_fault=True)
+            try:
+                self._rpc(ESTOP, b, allow_fault=True)
+            except Exception as error:
+                request_errors[b] = str(error)
+        verified = set()
+        query_errors = {}
         expiry=self.now()+timeout_us
         while self.now()<expiry:
-            stopped=True
+            query_errors.clear()
             for b in IDS:
-                d=decode_diag(self._rpc(DIAG,b,allow_fault=True));self.diags[b]=d
-                if d['armed_mask']:stopped=False
-            if stopped:return {'stopped_feedback_confirmed':True,'diagnostics':self.diags}
+                if b in verified:
+                    continue
+                try:
+                    diag = decode_diag(self._rpc(DIAG, b, allow_fault=True))
+                    self.diags[b] = diag
+                    if not diag['armed_mask']:
+                        # 重新读取状态，排除重启导致 armed_mask 清零的情况。
+                        self._rpc(Op.STATUS, b, allow_fault=True)
+                        verified.add(b)
+                except Exception as error:
+                    query_errors[b] = str(error)
+            if verified == set(IDS):
+                return {'stopped_feedback_confirmed': True, 'diagnostics': self.diags,
+                        'stop_request_errors': request_errors}
+            # 两板均无可读状态时交回调用方执行链路应急，不延后到轮询超时。
+            if query_errors.keys() == IDS.keys():
+                break
             time.sleep(.005)
-        raise RuntimeError('stop feedback unconfirmed; use external power cut')
+        missing = ', '.join(f'{board:#x}' for board in IDS if board not in verified)
+        raise RuntimeError(f'Stop feedback unconfirmed for {missing}; request errors: {request_errors}; '
+                           f'query errors: {query_errors}; use external power cut')
 
     def inject_expired(self,targets,cycle,apply_us):
         """Transmit a valid-CRC expired PREPARE to the MCU, never just a host rejection."""
