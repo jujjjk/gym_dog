@@ -11,23 +11,25 @@ def run_diagnostic(mode, model_dir, capture, *, speed_hz, gap_us, samples, imu_d
 
         detail = read_only(speed_hz=speed_hz, gap_us=gap_us, samples=samples, imu_device=imu_device)
     elif mode == 'check':
-        from .urdf4_lzc2_policy import ShadowPolicy
+        from .urdf4_lzc2_onnx import OnnxPolicy
 
-        policy = ShadowPolicy(model_dir / 'student.pt', model_dir / 'model_contract.json')
+        policy = OnnxPolicy(model_dir / 'student.onnx', model_dir / 'model_contract.json')
         contract = policy.contract
-        detail = {key: contract[key] for key in ('model_id', 'checkpoint_sha256', 'torchscript_sha256',
-                                                 'input_shape', 'output_shape', 'dt')}
-        detail['missing_for_motion'] = contract['deployment']['missing_for_motion']
+        detail = {key: contract[key] for key in ('model_id', 'checkpoint_sha256', 'onnx', 'dt')}
+        detail['motion_needs_site_validation'] = contract['deployment']['motion_needs_site_validation']
     elif mode == 'shadow_replay':
         if not capture:
             raise ValueError('shadow_replay requires a recorded observation capture')
         import torch
-        from .urdf4_lzc2_policy import replay
+        from .urdf4_lzc2_onnx import OnnxPolicy
+        from .urdf4_lzc2_policy import replay_with_policy
 
         torch.set_num_threads(1)
-        detail = replay(model_dir / 'student.pt', model_dir / 'model_contract.json', Path(capture))
+        policy = OnnxPolicy(model_dir / 'student.onnx', model_dir / 'model_contract.json')
+        # 动作采用归一化单位，目标角仍按弧度的原验收阈值核对。
+        detail = replay_with_policy(policy, Path(capture), action_atol=1.e-4)
     else:
-        raise PermissionError('Available modes: check, shadow_replay, read_only. Motion is unavailable.')
+        raise PermissionError('Diagnostic modes: check, shadow_replay, read_only. Use the active motion entry point to drive motors.')
     return {'mode': mode, 'motion_enabled': False, 'detail': detail}
 
 

@@ -55,5 +55,85 @@
     "deadline_misses": 0,
     "confirmed_seq": 30000,
     "wall_s": 4.349502107943408
+  },
+  "active": {
+    "model_runtime_parity": {
+      "flat": {
+        "mode": "offline_runtime_parity",
+        "terrain": "flat",
+        "seed": 1,
+        "frames": 6000,
+        "segments": 20,
+        "simulation_falls": 0,
+        "model_sha256": "60dbcdd85f0c2d71d49f40d7665e9f24d1065c71a39fb8c80554cfdeb02e635c",
+        "abs_tolerance": 2e-05,
+        "public_max_abs_error": 0.0,
+        "action_max_abs_error": 0.0,
+        "joint_target_max_abs_error_rad": 0.0,
+        "lateral_active_ticks": 1200,
+        "drag_recovery_active_ticks": 0,
+        "handoff_ready_ticks": 450,
+        "controller_first_ms": 1.9694189999999998,
+        "controller_ms": {
+          "min": 1.574632,
+          "p1": 1.59310945,
+          "p5": 1.6112412499999997,
+          "p50": 1.6812505,
+          "p95": 1.90694975,
+          "p99": 1.9386911999999998,
+          "p99_9": 1.9853310450000035,
+          "max": 2.3725169999999998
+        },
+        "torch_threads": 1
+      },
+      "slope": {
+        "mode": "offline_runtime_parity",
+        "terrain": "slope",
+        "seed": 1,
+        "frames": 1500,
+        "segments": 5,
+        "simulation_falls": 0,
+        "model_sha256": "60dbcdd85f0c2d71d49f40d7665e9f24d1065c71a39fb8c80554cfdeb02e635c",
+        "abs_tolerance": 2e-05,
+        "public_max_abs_error": 0.0,
+        "action_max_abs_error": 0.0,
+        "joint_target_max_abs_error_rad": 0.0,
+        "lateral_active_ticks": 0,
+        "drag_recovery_active_ticks": 0,
+        "handoff_ready_ticks": 506,
+        "controller_first_ms": 1.911854,
+        "controller_ms": {
+          "min": 1.5279909999999999,
+          "p1": 1.53885765,
+          "p5": 1.5489123999999999,
+          "p50": 1.6317464999999998,
+          "p95": 1.8559427499999999,
+          "p99": 1.92803456,
+          "p99_9": 2.6086488410001154,
+          "max": 5.249039
+        },
+        "torch_threads": 1
+      }
+    },
+    "ros2_jog_mock": {
+      "confirmed_cycles": 7,
+      "last_confirmed_seq": 7,
+      "uncertain": true,
+      "arm_acknowledged": true,
+      "candidate_unconfirmed": true,
+      "stopped_feedback_confirmed": true,
+      "protection": "stop_confirmed",
+      "motor_ids": [
+        50
+      ]
+    },
+    "ros2_jog_mock_moved_from_rad": 0.2,
+    "ros2_jog_mock_moved_to_rad": 0.22,
+    "ros2_build_passed": true,
+    "disabled_launch_exit_code": 1,
+    "invalid_motor_launch_exit_code": 1,
+    "communication_tests_passed": 133,
+    "policy_and_runtime_tests_passed": 12,
+    "hardware_motion_verified": false
   }
 }

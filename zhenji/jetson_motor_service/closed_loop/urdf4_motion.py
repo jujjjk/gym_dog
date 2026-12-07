@@ -1,0 +1,212 @@
+# Copyright (c) 2026-2027 zh
+"""使用 LZC2 LIVE 在双板上执行 URDF4 控制器的逐帧目标。"""
+
+import gc
+import math
+import time
+
+from .hardware import SpiProcess
+from .live import LiveCoordinator, now_us
+from .live_protocol import DIAG, ESTOP, FAULT_HOLD, REPORTS, decode_diag
+from .protocol import IDS, PERIOD_US
+from .urdf4_readonly import EXPECTED_CAPABILITIES
+
+
+MOTORS = tuple(motor for ids in IDS.values() for motor in ids)
+
+
+class InputUnavailable(RuntimeError):
+    """配置和使能前，控制器等待第一条完整输入。"""
+
+
+class MotionFault(RuntimeError):
+    """终止后仍可供调用方记录停止、保持和未确认动作的证据。"""
+
+    def __init__(self, message, evidence):
+        super().__init__(message)
+        self.evidence = evidence
+
+
+class _StopRequested(Exception):
+    pass
+
+
+def _check_stop(stop_requested):
+    if stop_requested():
+        raise _StopRequested
+
+
+def _wait_until(target_us, stop_requested):
+    while True:
+        _check_stop(stop_requested)
+        remaining_us = target_us - now_us()
+        if remaining_us <= 0:
+            return
+        time.sleep(min(remaining_us, 2_000) / 1e6)
+
+
+def _warm_feedback(coordinator, rounds, stop_requested):
+    for _ in range(rounds):
+        _check_stop(stop_requested)
+        coordinator.refresh_clocks()
+        coordinator.sample()
+        coordinator.sync(skip_status=True)
+        _wait_until(now_us() + 4_000, stop_requested)
+
+
+def _prime(coordinator, controller, imu, timeout_s, stop_requested):
+    expiry = now_us() + timeout_s * 1e6
+    while True:
+        _check_stop(stop_requested)
+        try:
+            controller.prime(coordinator.observation(imu), coordinator.latest)
+        except InputUnavailable as error:
+            if now_us() >= expiry:
+                raise TimeoutError('Timed out waiting for the first valid control input') from error
+            _warm_feedback(coordinator, 1, stop_requested)
+        else:
+            return
+
+
+def _stop(coordinator, transport, evidence):
+    try:
+        result = coordinator.stop_and_verify()
+    except Exception as error:
+        evidence.update(protection='stop_unconfirmed', stop_error=str(error))
+        if transport.failed:
+            evidence['emergency_writes'] = transport.emergency_request(ESTOP)
+        raise MotionFault(f'STOP UNCONFIRMED: {error}; use independent emergency power cut', evidence) from error
+    evidence.update(result)
+    evidence['protection'] = 'stop_confirmed'
+
+
+def _check_motion_limits(torque_limit_nm, kp, kd, ready_timeout_s):
+    if not (0 < torque_limit_nm <= 17 and 0 <= kp <= 500 and 0 <= kd <= 5):
+        raise ValueError('Torque or gains are outside the LZC2 LIVE wire range')
+    if not math.isfinite(ready_timeout_s) or ready_timeout_s <= 0:
+        raise ValueError('Input readiness timeout must be positive and finite')
+
+
+def run_motion(*, speed_hz, gap_us, torque_limit_nm, kp, kd, motor_ids, imu, controller,
+               stop_requested, ready_timeout_s) -> dict:
+    """执行已获外层许可的控制，逐帧确认双板和电机 CAN TX 证据。"""
+    _check_motion_limits(torque_limit_nm, kp, kd, ready_timeout_s)
+    selected = frozenset(motor_ids)
+    if not selected or len(selected) != len(motor_ids) or not selected.issubset(MOTORS):
+        raise ValueError('Select at least one valid LZC2 motor ID without duplicates')
+    masks = {board: sum(1 << slot for slot, motor in enumerate(ids) if motor in selected)
+             for board, ids in IDS.items()}
+    mask_report = {f'0x{board:02X}': mask for board, mask in masks.items()}
+    evidence = dict(confirmed_cycles=0, last_confirmed_seq=0, uncertain=False,
+                    arm_acknowledged=False, candidate_unconfirmed=False,
+                    stopped_feedback_confirmed=False, protection='not_armed',
+                    motor_ids=tuple(motor for motor in MOTORS if motor in selected),
+                    requested_masks_by_board=mask_report, last_confirmed_tx_masks_by_board={},
+                    max_host_observation_and_control_us=0., min_host_commit_ack_margin_us=None)
+    if stop_requested():
+        return evidence
+
+    with SpiProcess(speed_hz=speed_hz, gap_us=gap_us) as transport:
+        coordinator = LiveCoordinator(transport, clock=now_us)
+        session_started = arming_started = False
+        gc_was_enabled = gc.isenabled()
+        try:
+            coordinator.connect(reports=False)
+            for board in IDS:
+                _check_stop(stop_requested)
+                status = coordinator.statuses[board]
+                if status['capabilities'] != EXPECTED_CAPABILITIES:
+                    raise RuntimeError(f'Board {board:#x} capabilities {status["capabilities"]:#06x}; expected 0x01fe')
+                if decode_diag(coordinator._rpc(DIAG, board))['armed_mask']:
+                    raise RuntimeError(f'Board {board:#x} drive or web motor mask is armed')
+            for board in IDS:
+                _check_stop(stop_requested)
+                coordinator._rpc(REPORTS, board, session=0)
+            # 先收集跨帧反馈以支持同一参考时刻内插，再检查控制器输入。
+            _wait_until(now_us() + PERIOD_US, stop_requested)
+            _warm_feedback(coordinator, 6, stop_requested)
+            _prime(coordinator, controller, imu, ready_timeout_s, stop_requested)
+            _check_stop(stop_requested)
+            session_started = True
+            coordinator.open()
+            _check_stop(stop_requested)
+            coordinator.configure(masks, torque_limit_nm=torque_limit_nm)
+            gc.collect()
+            gc.disable()
+            _warm_feedback(coordinator, 4, stop_requested)
+            # 配置期间输入可能超时，ARM 前重新校验且此时停止等待新输入。
+            controller.prime(coordinator.observation(imu), coordinator.latest)
+            _check_stop(stop_requested)
+            arming_started = True
+            first_us = coordinator.arm(authorized=True)
+            evidence['arm_acknowledged'] = True
+            print('LZC2 ARMED: both boards acknowledged; awaiting first scheduled action.', flush=True)
+            while first_us - now_us() > 28_000:
+                _check_stop(stop_requested)
+                coordinator.refresh_clocks()
+                coordinator.sample()
+                _wait_until(now_us() + 2_000, stop_requested)
+            coordinator.sync(skip_status=True)
+
+            cycle = 1
+            while True:
+                apply_us = first_us + (cycle - 1) * PERIOD_US
+                deadline_us = apply_us - 1_000
+                _wait_until(apply_us - (18_000 if cycle == 1 else 11_500), stop_requested)
+                if now_us() >= deadline_us:
+                    raise TimeoutError('Control cycle missed the PREPARE budget; no catch-up')
+                coordinator.refresh_clocks()
+                if cycle == 1:
+                    coordinator.sample()
+                if cycle > 4 and any(coordinator.latest[motor]['mode'] != 2 for motor in selected):
+                    raise RuntimeError('Not all selected motors report RUNNING mode')
+                _check_stop(stop_requested)
+                proposal_start = now_us()
+                targets = controller.propose(coordinator.observation(imu), coordinator.latest)
+                proposal_duration = now_us() - proposal_start
+                evidence['max_host_observation_and_control_us'] = max(evidence['max_host_observation_and_control_us'],
+                                                                      proposal_duration)
+                _check_stop(stop_requested)
+                evidence['candidate_unconfirmed'] = True
+                seq = coordinator.submit(targets, cycle=cycle, apply_us=apply_us, deadline_us=deadline_us, kp=kp, kd=kd)
+                margin = deadline_us - now_us()
+                previous_margin = evidence['min_host_commit_ack_margin_us']
+                evidence['min_host_commit_ack_margin_us'] = margin if previous_margin is None else min(margin, previous_margin)
+                _check_stop(stop_requested)
+                if cycle % 4 == 2:
+                    coordinator.sync(skip_status=True)
+                _wait_until(apply_us + (2_400 if cycle == 1 else 700), stop_requested)
+                coordinator.confirm()
+                _check_stop(stop_requested)
+                latest = coordinator.sample()
+                if coordinator.confirmed_seq != seq or any(latest[motor]['action_seq'] != seq for motor in selected):
+                    raise RuntimeError('Motor CAN TX sequence mismatch')
+                _check_stop(stop_requested)
+                controller.confirm()
+                evidence.update(confirmed_cycles=cycle, last_confirmed_seq=seq, candidate_unconfirmed=False,
+                                last_confirmed_tx_masks_by_board=mask_report)
+                cycle += 1
+        except (_StopRequested, KeyboardInterrupt):
+            evidence['uncertain'] = coordinator.uncertain or (arming_started and not evidence['arm_acknowledged'])
+            if session_started:
+                _stop(coordinator, transport, evidence)
+        except BaseException as error:
+            if not session_started:
+                raise
+            evidence['uncertain'] = coordinator.uncertain or (arming_started and not evidence['arm_acknowledged'])
+            if not arming_started or stop_requested():
+                try:
+                    _stop(coordinator, transport, evidence)
+                except MotionFault as stop_error:
+                    raise MotionFault(f'{error}; {stop_error}', evidence) from error
+            else:
+                if coordinator.fault is None:
+                    coordinator.protect(str(error))
+                evidence['protection'] = 'hold_attempted_unconfirmed'
+                if transport.failed:
+                    evidence['emergency_writes'] = transport.emergency_request(FAULT_HOLD)
+            raise MotionFault(f'{error}; terminal protection state: {evidence["protection"]}', evidence) from error
+        finally:
+            if gc_was_enabled:
+                gc.enable()
+    return evidence

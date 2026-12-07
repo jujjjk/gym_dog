@@ -1,12 +1,12 @@
 # URDF4 横移模型接入 LZC2 LIVE
 
-本包包含第 250 次更新模型的冻结 TorchScript 导出、离线回放和 LZC2 真机只读诊断。默认运行模型核验。当前真机运动入口关闭，开放条件见[实机信号](URDF4_LZC2_SIGNALS.md)。
+正式 Sim2Real 入口 `policy` 运行第 250 次更新的全向 ONNX 模型，以 50 Hz 控制全部 12 个电机。每帧 12 个位置目标映射到 A/B 两板，每板六个。`joint` 供直接下发 12 路位置，`jog` 供单电机标定。各模式使用同一 LZC2 LIVE 双板链路。
 
 ## 安装到 Jetson
 
 机器人停止且有机械支撑时，由操作员从 Git 仓库检出验收过的部署提交。先检查原副本 `git status --short`，在独立副本检出明确的部署提交并记录原在线版本、模型和 A/B 固件的来源。将该副本的 `zhenji/` 整体同步到 Jetson 的本地路径，保留线上工作空间与服务设置。
 
-Jetson 使用已有 ROS 2 Humble 和与实际 JetPack 版本匹配的 ARM64 PyTorch。选择包含系统 ROS 依赖的 Python 环境，确认 `torch`、`numpy`、`rclpy` 可用。需要现场只读诊断时，同一个环境还应可导入 `spidev` 与已有的 `YbImuLib`。使用 [NVIDIA PyTorch 兼容表](https://docs.nvidia.com/deeplearning/frameworks/install-pytorch-jetson-platform-release-notes/pytorch-jetson-rel.html)选择 wheel，安装步骤见 [NVIDIA Jetson 安装指南](https://docs.nvidia.com/deeplearning/frameworks/install-pytorch-jetson-platform/)。
+Jetson 使用已有 ROS 2 Humble。`policy` 使用 `numpy`、`rclpy`、`spidev`、`YbImuLib` 和 `onnxruntime`，正式策略推理运行在 `CPUExecutionProvider`。路径、步态相位和观测历史仍使用与实际 JetPack 版本匹配的 PyTorch。CPython 3.10 可使用 [ONNX Runtime 1.20.1 官方 ARM64 wheel](https://pypi.org/project/onnxruntime/1.20.1/#files)。按 [NVIDIA PyTorch 兼容表](https://docs.nvidia.com/deeplearning/frameworks/install-pytorch-jetson-platform-release-notes/pytorch-jetson-rel.html)选择 PyTorch wheel。
 
 ```bash
 deploy_commit='填入已验收的部署提交 SHA'
@@ -17,13 +17,59 @@ git worktree add --detach "$deploy_checkout" "$deploy_commit"
 
 source /opt/ros/humble/setup.bash
 cd "$deploy_checkout/zhenji/mydog_ros2_ws"
-python3 -c 'import numpy, rclpy, torch; print(torch.__version__)'
+python3 -c 'import numpy, rclpy, spidev'
+python3 -m pip install 'onnxruntime==1.20.1'
+python3 -c 'import onnxruntime, torch, YbImuLib; print(onnxruntime.get_available_providers())'
 python3 -m colcon build --packages-select mydog_policy
 source install/setup.bash
-ros2 launch mydog_policy urdf4_lzc2.launch.py
+export PYTHONPATH="$deploy_checkout/zhenji/jetson_motor_service${PYTHONPATH:+:$PYTHONPATH}"
 ```
 
-使用同一个 Python 环境构建和运行。通过 `ros2 launch mydog_policy urdf4_lzc2.launch.py --show-args` 查看启动参数。
+使用同一个 Python 环境构建和运行。通过 `ros2 launch mydog_policy urdf4_lzc2_motion.launch.py --show-args` 查看主动入口参数。
+
+## 全向 ONNX 模型启动
+
+安装后的模型合同检查读取 `student.onnx`，核对权重身份与 1029→12 的接口。将实测关节标定和已验收的状态话题写入模板 `resource/urdf4_lzc2/motion_profile.example.json`，启动时先持续发送零速度并保持在初始姿态范围。字段说明见[实机信号](URDF4_LZC2_SIGNALS.md)。
+
+```bash
+ros2 launch mydog_policy urdf4_lzc2.launch.py mode:=check
+profile="$HOME/urdf4-motion-profile.json"
+ros2 launch mydog_policy urdf4_lzc2_motion.launch.py \
+  enable_motion:=true mode:=policy profile:="$profile"
+```
+
+正式模式使能两板的 `0x3f` 掩码。每周期按最新对齐反馈推理一次，通过现有双分片 PREPARE、双 COMMIT 和 MCU 定时 CAN 下发。两板发送掩码与所选 12 颗电机的 TX 序号均匹配后推进动作历史。终止报告给出确认周期数、最后确认的两板掩码、最大主机控制耗时和最小主机 COMMIT 应答余量。该余量以主机收到提交应答的时间计算，板端调度时序仍需 NX 复测。
+
+## 无标定时直接点动电机
+
+从现有接线记录确认物理电机的板上 ID，释放旧服务占用的 SPI。双板使用 LZC2 LIVE `0x01fe` 固件并处于 `DISARMED`。将机器人支撑好，为所选关节留出点动空间。两个终端均需 source 同一个 ROS 环境与安装目录，并配置上述 `PYTHONPATH`。
+
+```bash
+# 终端 1，持续发布初始零位移，等待终端 2 显示 ARM。
+ros2 run mydog_policy mydog_urdf4_lzc2_jog
+
+# 终端 2，0x11 是示例，请换成现场要点动的电机 ID。
+ros2 launch mydog_policy urdf4_lzc2_motion.launch.py \
+  enable_motion:=true mode:=jog motor_id:=0x11
+```
+
+看到 `ARM` 后在终端 1 输入 `0.02`，所选电机相对初始真实位置走 `+0.02 rad`。输入 `-0.02` 反向，`0` 回初始位置，`q` 停机。该模式只使能所选 ID，目标最大相对行程 0.05 rad，使用台架的 0.003 rad 每周期步幅、Kp 3、Kd 0.15 和 1 N·m 配置上限。协议建链仍校验全部 12 路反馈。
+
+## 12 路关节控制和全向策略
+
+在部署包的 `resource/urdf4_lzc2/motion_profile.example.json` 填入这台机器实测的工作范围、反馈速度界限和增益。`joint` 模式使用原始电机角坐标，无需策略关节映射。驱动订阅私有 `~/joint_targets`，接收 `sensor_msgs/msg/JointState`，`name` 必须列全 12 个电机 ID（如 `0x11`），`position` 是对应的弧度位置。节点在配置的超时窗口内持续等新指令，进入控制后按测得位置和速率更新位置帧。
+
+```bash
+profile="$HOME/urdf4-motion-profile.json"
+ros2 launch mydog_policy urdf4_lzc2_motion.launch.py \
+  enable_motion:=true mode:=joint profile:="$profile"
+```
+
+全向速度命令通过私有 `~/cmd_vel` 的 `geometry_msgs/msg/Twist` 发布。节点根据实机反馈运行原路径、相位、横移纠偏和拖滑恢复公式，再运行 ONNX。
+
+主动节点的私有话题前缀为 `/mydog_urdf4_lzc2_motion/`。发布 `std_msgs/msg/Empty` 到 `stop` 可显式停机。命令或反馈超时、板间确认不全时控制循环退出，对运行中的故障使用固件 FAULT_HOLD。人工停机请求与实际停机确认分别报告。旧会话退出后，在现场确认安全再运行 `python3 -m closed_loop.bench --mode recover --without-imu --output "$HOME/lzc2-recover-logs"`，该入口显式停止并核对双板恢复到 `DISARMED`，再重新启动驱动。
+
+单板链路错误返回后仍会尝试向另一板发送保护。若共用 SPI 工作进程被 ioctl 卡住，后续板也可能收不到 STOP 或 HOLD，报告会保留未确认状态。此时使用现场独立急停，板端动作看门狗与 FAULT_HOLD 的实际效果须在有机械支撑时复核。
 
 ## 影子回放
 

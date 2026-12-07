@@ -39,7 +39,8 @@ setup(
         ),
         (
             "share/" + package_name + "/models/urdf4_lzc2",
-            ["resource/urdf4_lzc2/student.pt", "resource/urdf4_lzc2/model_contract.json"],
+            ["resource/urdf4_lzc2/student.onnx", "resource/urdf4_lzc2/student.pt", "resource/urdf4_lzc2/model_contract.json",
+             "resource/urdf4_lzc2/motion_profile.example.json"],
         ),
     ],
     install_requires=["setuptools"],
@@ -52,6 +53,8 @@ setup(
     entry_points={
         "console_scripts": [
             "mydog_urdf4_lzc2 = mydog_policy.urdf4_lzc2_node:main",
+            "mydog_urdf4_lzc2_motion = mydog_policy.urdf4_lzc2_motion_node:main",
+            "mydog_urdf4_lzc2_jog = mydog_policy.urdf4_lzc2_jog:main",
             "mydog_rs01_model36100_node = mydog_policy.rs01_model36100_node:main",
             "mydog_model36100_command = mydog_policy.rs01_model36100_command:main",
             "mydog_validate_model36100 = mydog_policy.validate_rs01_model36100:main",

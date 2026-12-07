@@ -1,0 +1,146 @@
+{
+  "model_id": "urdf4_transition_250_lateral_fix",
+  "calibration_reference": "",
+  "kp": null,
+  "kd": null,
+  "torque_limit_nm": null,
+  "temperature_limit_c": null,
+  "command_timeout_ms": 200,
+  "policy": {
+    "rough": false,
+    "state_topic": "",
+    "imu_mount_rpy_deg": [
+      null,
+      null,
+      null
+    ],
+    "imu_gyro_bias_rad_s": [
+      null,
+      null,
+      null
+    ],
+    "command_min": [
+      null,
+      null,
+      null
+    ],
+    "command_max": [
+      null,
+      null,
+      null
+    ],
+    "max_tilt_rad": null,
+    "start_tolerance_rad": null,
+    "state_skew_ms": null
+  },
+  "motors": {
+    "0x11": {
+      "joint": null,
+      "sign": null,
+      "zero_rad": null,
+      "minimum_rad": null,
+      "maximum_rad": null,
+      "max_speed_rad_s": null,
+      "max_tracking_error_rad": null
+    },
+    "0x12": {
+      "joint": null,
+      "sign": null,
+      "zero_rad": null,
+      "minimum_rad": null,
+      "maximum_rad": null,
+      "max_speed_rad_s": null,
+      "max_tracking_error_rad": null
+    },
+    "0x13": {
+      "joint": null,
+      "sign": null,
+      "zero_rad": null,
+      "minimum_rad": null,
+      "maximum_rad": null,
+      "max_speed_rad_s": null,
+      "max_tracking_error_rad": null
+    },
+    "0x21": {
+      "joint": null,
+      "sign": null,
+      "zero_rad": null,
+      "minimum_rad": null,
+      "maximum_rad": null,
+      "max_speed_rad_s": null,
+      "max_tracking_error_rad": null
+    },
+    "0x22": {
+      "joint": null,
+      "sign": null,
+      "zero_rad": null,
+      "minimum_rad": null,
+      "maximum_rad": null,
+      "max_speed_rad_s": null,
+      "max_tracking_error_rad": null
+    },
+    "0x23": {
+      "joint": null,
+      "sign": null,
+      "zero_rad": null,
+      "minimum_rad": null,
+      "maximum_rad": null,
+      "max_speed_rad_s": null,
+      "max_tracking_error_rad": null
+    },
+    "0x31": {
+      "joint": null,
+      "sign": null,
+      "zero_rad": null,
+      "minimum_rad": null,
+      "maximum_rad": null,
+      "max_speed_rad_s": null,
+      "max_tracking_error_rad": null
+    },
+    "0x32": {
+      "joint": null,
+      "sign": null,
+      "zero_rad": null,
+      "minimum_rad": null,
+      "maximum_rad": null,
+      "max_speed_rad_s": null,
+      "max_tracking_error_rad": null
+    },
+    "0x33": {
+      "joint": null,
+      "sign": null,
+      "zero_rad": null,
+      "minimum_rad": null,
+      "maximum_rad": null,
+      "max_speed_rad_s": null,
+      "max_tracking_error_rad": null
+    },
+    "0x41": {
+      "joint": null,
+      "sign": null,
+      "zero_rad": null,
+      "minimum_rad": null,
+      "maximum_rad": null,
+      "max_speed_rad_s": null,
+      "max_tracking_error_rad": null
+    },
+    "0x42": {
+      "joint": null,
+      "sign": null,
+      "zero_rad": null,
+      "minimum_rad": null,
+      "maximum_rad": null,
+      "max_speed_rad_s": null,
+      "max_tracking_error_rad": null
+    },
+    "0x43": {
+      "joint": null,
+      "sign": null,
+      "zero_rad": null,
+      "minimum_rad": null,
+      "maximum_rad": null,
+      "max_speed_rad_s": null,
+      "max_tracking_error_rad": null
+    }
+  }
+}
