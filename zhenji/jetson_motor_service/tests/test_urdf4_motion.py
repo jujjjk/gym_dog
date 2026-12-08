@@ -43,7 +43,10 @@ class FakeCoordinator:
         self.fault = None
         self.uncertain = False
         self.confirmed_seq = 0
+        self.action_seq = 0
         self.submit_times = []
+        self.submitted_cycles = []
+        self.sync_count = 0
         self.fail_step = ''
         self.masks = {}
         self.active_motors = set()
@@ -70,6 +73,7 @@ class FakeCoordinator:
 
     def sync(self, *, skip_status):
         assert skip_status
+        self.sync_count += 1
 
     def sample(self):
         self.calls.append('sample')
@@ -108,8 +112,10 @@ class FakeCoordinator:
         if self.now() >= deadline_us:
             raise TimeoutError('missed prepare budget')
         self.submit_times.append((self.now(), apply_us))
+        self.submitted_cycles.append(cycle)
         self.calls.append('submit')
-        self.pending = cycle
+        self.action_seq += 1
+        self.pending = self.action_seq
         self.uncertain = True
         if self.fail_step == 'partial_commit':
             self.protect('second board missing COMMIT')
@@ -117,7 +123,7 @@ class FakeCoordinator:
         if self.fail_step == 'transport':
             self.transport.failed = True
             raise RuntimeError('SPI failed during COMMIT')
-        return cycle
+        return self.action_seq
 
     def confirm(self):
         self.calls.append('dual_confirm')
@@ -333,3 +339,48 @@ def test_keyboard_interrupt_after_arm_gets_explicit_stop(rig, monkeypatch):
     assert result['stopped_feedback_confirmed'] and result['confirmed_cycles'] == 0
     assert coordinator.calls[-3:] == ['stop', (Op.STATUS, 0xa1), (Op.STATUS, 0xb1)]
     assert 'protect' not in coordinator.calls and not coordinator.submit_times
+
+
+def test_skips_one_late_cycle_and_recovers_with_history_intact(rig, monkeypatch):
+    controller, coordinator = rig
+    # Proposal 1 (cycle 1) succeeds; proposal 2 (cycle 2) misses the 3.5 ms
+    # submit reserve and is skipped; proposal 3 (cycle 3) recovers; proposal 4
+    # (cycle 4) misses once more and recovers on cycle 5, proving the consecutive
+    # counter resets after recovery.
+    latencies = {2: 8_000, 4: 8_000}
+    original_propose = controller.propose
+
+    def timed_propose(observed, latest):
+        controller.compute_us = latencies.get(controller.proposals + 1, 0)
+        return original_propose(observed, latest)
+
+    monkeypatch.setattr(controller, 'propose', timed_propose)
+    result = run(controller, stop_requested=lambda: controller.commits == 3)
+    assert result['confirmed_cycles'] == result['last_confirmed_seq'] == 3
+    assert result['skipped_cycles'] == 2 and result['max_consecutive_skipped_cycles'] == 1
+    assert coordinator.submitted_cycles == [1, 3, 5]
+    assert controller.proposals == 5 and controller.commits == 3
+    assert result['stopped_feedback_confirmed'] and not result['uncertain']
+    assert 'protect' not in coordinator.calls
+    assert coordinator.sync_count >= 1
+
+
+def test_second_consecutive_missed_cycle_triggers_fault_hold(rig, monkeypatch):
+    controller, coordinator = rig
+    original_propose = controller.propose
+
+    def timed_propose(observed, latest):
+        # Cycle 1 succeeds; cycles 2..3 both exceed the submit reserve (2 consecutive misses).
+        controller.compute_us = 0 if controller.proposals == 0 else 8_000
+        return original_propose(observed, latest)
+
+    monkeypatch.setattr(controller, 'propose', timed_propose)
+    with pytest.raises(motion.MotionFault, match='missed prepare budget') as error:
+        run(controller)
+    assert coordinator.submitted_cycles == [1]
+    assert controller.commits == 1
+    assert error.value.evidence['confirmed_cycles'] == 1
+    assert error.value.evidence['skipped_cycles'] == 1
+    assert error.value.evidence['max_consecutive_skipped_cycles'] == 1
+    assert error.value.evidence['protection'] == 'hold_attempted_unconfirmed'
+    assert coordinator.calls[-1] == 'protect'

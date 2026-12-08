@@ -6,13 +6,20 @@ import math
 import time
 
 from .hardware import SpiProcess
-from .live import LiveCoordinator, now_us
+from .live import LiveCoordinator, MAX_SKIPPED_CYCLES, now_us
 from .live_protocol import DIAG, ESTOP, FAULT_HOLD, REPORTS, decode_diag
 from .protocol import IDS, PERIOD_US
 from .urdf4_readonly import EXPECTED_CAPABILITIES
 
 
 MOTORS = tuple(motor for ids in IDS.values() for motor in ids)
+# Minimum time before deadline_us required to complete dual-board PREPARE+COMMIT.
+# If remaining budget falls below this after cycle 1, skip the cycle cleanly
+# (keeping the boards in CL_HOLD with the previous target) instead of sending a
+# late/partial PREPARE that would latch CL_DEADLINE.
+SUBMIT_RESERVE_US = 3_500
+SYNC_KEEPALIVE_US = 50_000
+SAMPLE_KEEPALIVE_US = 15_000
 
 
 class InputUnavailable(RuntimeError):
@@ -102,6 +109,7 @@ def run_motion(*, speed_hz, gap_us, torque_limit_nm, kp, kd, motor_ids, imu, con
                     stopped_feedback_confirmed=False, protection='not_armed',
                     motor_ids=tuple(motor for motor in MOTORS if motor in selected),
                     requested_masks_by_board=mask_report, last_confirmed_tx_masks_by_board={},
+                    skipped_cycles=0, max_consecutive_skipped_cycles=0,
                     max_host_observation_and_control_us=0., min_host_commit_ack_margin_us=None)
     if stop_requested():
         return evidence
@@ -147,17 +155,41 @@ def run_motion(*, speed_hz, gap_us, torque_limit_nm, kp, kd, motor_ids, imu, con
                 coordinator.sample()
                 _wait_until(now_us() + 2_000, stop_requested)
             coordinator.sync(skip_status=True)
+            last_sync_us = now_us()
+            last_sample_us = last_sync_us
+
+            def _skip_cycle(reason):
+                nonlocal consecutive_skipped, last_sync_us, last_sample_us
+                if confirmed_cycles == 0 or consecutive_skipped >= MAX_SKIPPED_CYCLES:
+                    raise TimeoutError(reason)
+                consecutive_skipped += 1
+                evidence['skipped_cycles'] += 1
+                if consecutive_skipped > evidence['max_consecutive_skipped_cycles']:
+                    evidence['max_consecutive_skipped_cycles'] = consecutive_skipped
+                # Keep MCU clock_locked (<100 ms) and host observation history (<40 ms gap) alive across HOLD.
+                now = now_us()
+                if now - last_sync_us >= SYNC_KEEPALIVE_US:
+                    coordinator.sync(skip_status=True)
+                    last_sync_us = now_us()
+                if now_us() - last_sample_us >= SAMPLE_KEEPALIVE_US:
+                    coordinator.sample()
+                    last_sample_us = now_us()
 
             cycle = 1
+            confirmed_cycles = 0
+            consecutive_skipped = 0
             while True:
                 apply_us = first_us + (cycle - 1) * PERIOD_US
                 deadline_us = apply_us - 1_000
                 _wait_until(apply_us - (18_000 if cycle == 1 else 11_500), stop_requested)
-                if now_us() >= deadline_us:
-                    raise TimeoutError('Control cycle missed the PREPARE budget; no catch-up')
+                if now_us() >= deadline_us - SUBMIT_RESERVE_US:
+                    _skip_cycle('Control cycle missed prepare budget; no catch-up')
+                    cycle += 1
+                    continue
                 coordinator.refresh_clocks()
                 if cycle == 1:
                     coordinator.sample()
+                    last_sample_us = now_us()
                 if cycle > 4 and any(coordinator.latest[motor]['mode'] != 2 for motor in selected):
                     raise RuntimeError('Not all selected motors report RUNNING mode')
                 _check_stop(stop_requested)
@@ -167,23 +199,31 @@ def run_motion(*, speed_hz, gap_us, torque_limit_nm, kp, kd, motor_ids, imu, con
                 evidence['max_host_observation_and_control_us'] = max(evidence['max_host_observation_and_control_us'],
                                                                       proposal_duration)
                 _check_stop(stop_requested)
+                if now_us() >= deadline_us - SUBMIT_RESERVE_US:
+                    _skip_cycle('Control cycle missed prepare budget after proposal; no catch-up')
+                    cycle += 1
+                    continue
                 evidence['candidate_unconfirmed'] = True
                 seq = coordinator.submit(targets, cycle=cycle, apply_us=apply_us, deadline_us=deadline_us, kp=kp, kd=kd)
                 margin = deadline_us - now_us()
                 previous_margin = evidence['min_host_commit_ack_margin_us']
                 evidence['min_host_commit_ack_margin_us'] = margin if previous_margin is None else min(margin, previous_margin)
                 _check_stop(stop_requested)
-                if cycle % 4 == 2:
+                if cycle % 4 == 2 or now_us() - last_sync_us >= SYNC_KEEPALIVE_US:
                     coordinator.sync(skip_status=True)
+                    last_sync_us = now_us()
                 _wait_until(apply_us + (2_400 if cycle == 1 else 700), stop_requested)
                 coordinator.confirm()
                 _check_stop(stop_requested)
                 latest = coordinator.sample()
+                last_sample_us = now_us()
                 if coordinator.confirmed_seq != seq or any(latest[motor]['action_seq'] != seq for motor in selected):
                     raise RuntimeError('Motor CAN TX sequence mismatch')
                 _check_stop(stop_requested)
                 controller.confirm()
-                evidence.update(confirmed_cycles=cycle, last_confirmed_seq=seq, candidate_unconfirmed=False,
+                confirmed_cycles += 1
+                consecutive_skipped = 0
+                evidence.update(confirmed_cycles=confirmed_cycles, last_confirmed_seq=seq, candidate_unconfirmed=False,
                                 last_confirmed_tx_masks_by_board=mask_report)
                 cycle += 1
         except (_StopRequested, KeyboardInterrupt):
