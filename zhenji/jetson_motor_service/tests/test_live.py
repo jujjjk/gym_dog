@@ -184,3 +184,71 @@ def test_summary_uses_mcu_counter_wrap_not_clock_fit_jitter(tmp_path):
     assert not log.close()['error']
     result=summarize(path)
     assert result['mcu_period_abs_error_us']['161']['max']==0
+
+
+def test_submit_recovers_after_one_skipped_cycle_without_rephase():
+    from closed_loop.live_protocol import REPHASE
+    from closed_loop.timing import ClockEstimate
+    c,t=coordinator_fixture();targets={i:0. for i in MOTORS}
+    c.submit(targets,cycle=1,apply_us=120000,deadline_us=119000)
+    t.time=120020;c.confirm()
+    # Simulate 1 missed tick (cycle 2) in HOLD; boards advance next_tick by 20 ms.
+    for b in IDS:
+        t.boards[b]['tick']+=20000;t.boards[b]['cycle']+=1;t.boards[b]['state']=State.HOLD
+        c.clocks[b]=ClockEstimate(17,10,148000,300000,200,123)
+    t.time=148000
+    c.submit(targets,cycle=3,apply_us=160000,deadline_us=159000)
+    assert not [f for f in t.calls if f.op==REPHASE]
+    for b in IDS:
+        prepares=[f for f in t.calls if f.board==b and f.op==Op.PREPARE and f.cycle==3]
+        assert len(prepares)==2 and all(f.apply_us==160000 for f in prepares)
+    t.time=160020;c.confirm();assert c.confirmed_seq==2 and c.last_cycle==3
+    # Back in ACTIVE on cycle 4 (gap == 1): REPHASE is allowed again.
+    t.time=168000
+    c.submit(targets,cycle=4,apply_us=180000,deadline_us=179000)
+    for b in IDS:
+        phases=[f for f in t.calls if f.board==b and f.op==REPHASE]
+        assert phases and phases[-1].apply_us==180017
+
+
+def test_submit_rejects_second_skipped_cycle_gap():
+    c,t=coordinator_fixture();targets={i:0. for i in MOTORS}
+    c.submit(targets,cycle=1,apply_us=120000,deadline_us=119000)
+    t.time=120020;c.confirm()
+    t.time=168000
+    with pytest.raises(RuntimeError,match='exceeds 1 skipped ticks'):
+        c.submit(targets,cycle=4,apply_us=180000,deadline_us=179000)
+    assert c.fault is not None
+
+
+def test_live_firmware_holds_one_missed_tick_recovers_and_faults_on_second(library):
+    from closed_loop.native import NativeBoard
+    from closed_loop.live_protocol import live_prepare, decode_status, frame
+    b=NativeBoard(library,0xa1,123)
+    b.lib.cl_live_mode.argtypes=[C.c_void_p];b.lib.cl_live_arm.argtypes=[C.c_void_p,C.c_uint16,C.POINTER(C.c_float)]
+    b.lib.cl_live_mode(b.context);b.health(0)
+    assert b.receive(frame(Op.OPEN,0xa1,session=1,cycle=1,apply_us=20000,payload=struct.pack('<Q',b.boot)).pack(),0)==0
+    centers=(C.c_float*6)(*([0.]*6))
+    assert b.lib.cl_live_arm(b.context,63,centers)==0
+    p=motion_payload(0xa1,[(i,0.,0.,0.,20.,.5) for i in IDS[0xa1]])
+    for f in live_prepare(0xa1,1,1,1,20000,19000,p):assert b.receive(f.pack(),1000)==0
+    assert b.receive(frame(Op.COMMIT,0xa1,session=1,seq=1,cycle=1,apply_us=20000,deadline_us=19000,digest=f.digest).pack(),1000)==0
+    b.health(20000);b.lib.cl_tick(b.context,20000,b._callback,None)
+    assert decode_status(b.snapshot(20000))['state']==State.ACTIVE
+    # Miss 1 tick (cycle 2 at 40 ms): stays in HOLD.
+    b.health(40000);b.lib.cl_tick(b.context,40000,b._callback,None)
+    s=decode_status(b.snapshot(40000))
+    assert s['state']==State.HOLD and s['fault']==0
+    # Recover on cycle 3 (60 ms = 40 ms after cycle 1 dispatch < 45 ms watchdog).
+    for f in live_prepare(0xa1,1,2,3,60000,59000,p):assert b.receive(f.pack(),50000)==0
+    assert b.receive(frame(Op.COMMIT,0xa1,session=1,seq=2,cycle=3,apply_us=60000,deadline_us=59000,digest=f.digest).pack(),50000)==0
+    b.health(60000);b.lib.cl_tick(b.context,60000,b._callback,None)
+    s=decode_status(b.snapshot(60000))
+    assert s['state']==State.ACTIVE and s['dispatched']==2 and s['missed']==1
+    # Now miss 2 ticks (at 105 ms, 45 ms after 60 ms dispatch): watchdog latches FAULT (9).
+    for tick in (80000,100000):
+        b.health(tick);b.lib.cl_tick(b.context,tick,b._callback,None)
+        assert decode_status(b.snapshot(tick))['state']==State.HOLD
+    b.health(105000);b.lib.cl_tick(b.context,105000,b._callback,None)
+    s=decode_status(b.snapshot(105000))
+    assert s['state']==State.FAULT and s['fault']==9

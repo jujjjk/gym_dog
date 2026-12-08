@@ -10,6 +10,11 @@ from .observation import Observations
 
 def now_us():return time.monotonic_ns()/1000
 
+# Matches existing firmware watchdog_us = 2*20 ms + 5 ms = 45 ms (closed_loop.c):
+# host may skip at most 1 tick (boards hold the last target in CL_HOLD) and must
+# dispatch on the next tick (+40 ms < 45 ms); a second consecutive miss faults.
+MAX_SKIPPED_CYCLES=1
+
 def unwrap_near(tick,reference):
     return reference+((tick-int(reference)+2**31)%2**32-2**31)
 
@@ -23,6 +28,7 @@ class LiveCoordinator:
         self.histories=Observations([str(i) for ids in IDS.values() for i in ids],max_gap_ns=40_000_000)
         self.histories.reset(self.session);self.last_counts={};self.last_stamps_ns={};self.metrics=[]
         self.board_epochs={};self.confirmed_seq=0
+        self.last_cycle=0  # last cycle whose PREPARE both boards accepted
 
     def _rpc(self,op,board,*,allow_fault=False,sync_offset=None,**kw):
         if 'seq' not in kw:self.rpc_seq=(self.rpc_seq+1)&0xffffffff;kw['seq']=self.rpc_seq
@@ -187,7 +193,7 @@ class LiveCoordinator:
                 self._rpc(ARM,b,payload=struct.pack('<HBB',self.masks[b],0xa5,0x5a))
         except BaseException:
             self.protect('partial ARM or interrupted authorization');raise
-        self.epoch=first-20000
+        self.epoch=first-20000;self.last_cycle=0
         return first
 
     def submit(self,targets,*,cycle,apply_us,deadline_us,drop_commit_board=None,kp=3.,kd=.15):
@@ -196,6 +202,13 @@ class LiveCoordinator:
         self.action_seq=(self.action_seq+1)&0xffffffff;seq=self.action_seq;self.pending=seq
         prepared={}
         try:
+            # Cycles skipped by the host left the boards in HOLD; each missing tick
+            # advanced the MCU next_tick by exactly one period.
+            gap=cycle-self.last_cycle
+            if cycle==1:
+                if self.last_cycle:raise RuntimeError('cycle 1 after an earlier cycle')
+            elif not 1<=gap<=MAX_SKIPPED_CYCLES+1:
+                raise RuntimeError(f'cycle gap {gap} exceeds {MAX_SKIPPED_CYCLES} skipped ticks')
             plan={}
             for b,ids in IDS.items():
                 c=self.clocks[b]
@@ -207,10 +220,11 @@ class LiveCoordinator:
                     board_apply=self.board_epochs[b];need_rephase=False
                 else:
                     target_apply=c.board_time(apply_us)
-                    expected=(self.board_epochs[b]+20000)&0xffffffff
+                    expected=(self.board_epochs[b]+20000*gap)&0xffffffff
                     delta=((target_apply-expected+2**31)%2**32)-2**31
                     # Only emit REPHASE when drift >5 us AND enough time remains above MCU's 6 ms guard.
-                    if abs(delta)>5 and (apply_us-self.now())>7600:
+                    # MCU accepts REPHASE only in ACTIVE (not HOLD), so never right after a skip.
+                    if gap==1 and abs(delta)>5 and (apply_us-self.now())>7600:
                         delta=max(-45,min(45,delta))
                         board_apply=(expected+delta)&0xffffffff
                         need_rephase=True
@@ -235,6 +249,7 @@ class LiveCoordinator:
                 if s['state']!=State.PREPARED or s['prepared']!=seq or s['digest']!=f.digest:raise RuntimeError('PREPARE mismatch')
                 prepared[b]=f
                 self.board_epochs[b]=board_apply
+            self.last_cycle=cycle
             self.uncertain=True
             for b,f in prepared.items():
                 if b==drop_commit_board:continue # explicit fault-injection mode only
