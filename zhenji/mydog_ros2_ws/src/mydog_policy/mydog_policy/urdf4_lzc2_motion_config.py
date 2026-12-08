@@ -7,8 +7,11 @@ from pathlib import Path
 import numpy as np
 from closed_loop.protocol import IDS
 
+from .urdf4_lzc2_estimator import DEFAULT_ONBOARD_ESTIMATOR_CONFIG, OnboardStateEstimator
+
 
 MOTOR_IDS = tuple(motor for ids in IDS.values() for motor in ids)
+DEFAULT_TORQUE_FAULT_MARGIN_NM = 1.5
 
 
 class MotionProfile:
@@ -24,6 +27,13 @@ class MotionProfile:
         if not (0 < self.kp <= 500 and 0 < self.kd <= 5 and 0 < self.torque_limit_nm <= 14
                 and 0 < self.temperature_limit_c <= 100):
             raise ValueError('Invalid LIVE gains, actuator torque cap, or temperature limit')
+        raw_fault_torque = data.get('fault_torque_limit_nm')
+        self.fault_torque_limit_nm = (
+            min(17.0, self.torque_limit_nm + DEFAULT_TORQUE_FAULT_MARGIN_NM)
+            if raw_fault_torque is None else float(raw_fault_torque)
+        )
+        if not (self.torque_limit_nm <= self.fault_torque_limit_nm <= 17.0):
+            raise ValueError('Fault torque trip limit must lie in [torque_limit_nm, 17] N·m')
 
         motors = data['motors']
         canonical_ids = {f'0x{i:02X}' for i in MOTOR_IDS}
@@ -43,9 +53,35 @@ class MotionProfile:
                 raise ValueError('Invalid calibrated joint sign or zero angle')
             self.imu_mount_deg = self._vector(spec['imu_mount_rpy_deg'], 3)
             self.gyro_bias = self._vector(spec['imu_gyro_bias_rad_s'], 3)
-            self.state_topic = spec['state_topic']
-            if not self.state_topic.startswith('/') or len(self.state_topic) < 2:
-                raise ValueError('Use the commissioned estimator absolute ROS topic')
+            raw_source = spec.get('state_source')
+            if raw_source is None:
+                raw_source = 'topic' if spec.get('state_topic') else 'onboard'
+            if raw_source not in ('onboard', 'topic'):
+                raise ValueError('policy.state_source must be "onboard" or "topic"')
+            self.state_source = raw_source
+            if self.state_source == 'topic':
+                self.state_topic = spec['state_topic']
+                if not isinstance(self.state_topic, str) or not self.state_topic.startswith('/') or len(self.state_topic) < 2:
+                    raise ValueError('Use the commissioned estimator absolute ROS topic')
+                self.state_skew_ns = int(float(spec['state_skew_ms']) * 1.e6)
+                if not 0 < self.state_skew_ns <= 20_000_000:
+                    raise ValueError('Invalid policy state skew window')
+                self.onboard_estimator = None
+            else:
+                self.state_topic = ''
+                self.state_skew_ns = 0
+                estimator_cfg = dict(DEFAULT_ONBOARD_ESTIMATOR_CONFIG)
+                overrides = spec.get('onboard_estimator')
+                if overrides is not None:
+                    if not isinstance(overrides, dict):
+                        raise ValueError('policy.onboard_estimator must be a JSON object')
+                    unknown = set(overrides) - set(DEFAULT_ONBOARD_ESTIMATOR_CONFIG)
+                    if unknown:
+                        raise ValueError(f'Unknown onboard_estimator parameters: {sorted(unknown)}')
+                    estimator_cfg.update(overrides)
+                # Eagerly validate estimator parameters before touching SPI.
+                OnboardStateEstimator(**estimator_cfg)
+                self.onboard_estimator = estimator_cfg
             self.command_min = self._vector(spec['command_min'], 3)
             self.command_max = self._vector(spec['command_max'], 3)
             ranges = model_contract['training_settings']['commands']['ranges']
@@ -56,10 +92,9 @@ class MotionProfile:
                 raise ValueError('Policy command range must contain zero and fit the training envelope')
             self.max_tilt_rad = float(spec['max_tilt_rad'])
             self.start_tolerance_rad = float(spec['start_tolerance_rad'])
-            self.state_skew_ns = int(float(spec['state_skew_ms']) * 1.e6)
             if not (0 < self.max_tilt_rad < np.pi / 2 and 0 < self.start_tolerance_rad <= .25
-                    and 0 < self.state_skew_ns <= 20_000_000 and type(spec['rough']) is bool):
-                raise ValueError('Invalid policy tilt, start tolerance, state skew, or terrain flag')
+                    and type(spec['rough']) is bool):
+                raise ValueError('Invalid policy tilt, start tolerance, or terrain flag')
             self.rough = spec['rough']
         self.lower = self._vector([by_id[i]['minimum_rad'] for i in self.motor_ids], 12)
         self.upper = self._vector([by_id[i]['maximum_rad'] for i in self.motor_ids], 12)
@@ -86,11 +121,17 @@ class MotionProfile:
         feedback = np.array([(latest[m]['q'], latest[m]['dq'], latest[m]['torque'], latest[m]['temperature'])
                              for m in motors], dtype=np.float32)
         if (not np.isfinite(feedback).all() or np.any(np.abs(feedback[:, 1]) > self.speed)
-                or np.any(np.abs(feedback[:, 2]) > self.torque_limit_nm)
+                or np.any(np.abs(feedback[:, 2]) > self.fault_torque_limit_nm)
                 or np.any(feedback[:, 3] > self.temperature_limit_c)):
             raise RuntimeError('Motor feedback exceeded speed, torque, or temperature limits')
         self.check_positions(feedback[:, 0])
         return state[:, 0], state[:, 1], feedback[:, 0]
+
+    def motor_torques(self, latest):
+        torques = np.array([latest[m]['torque'] for m in self.motor_ids], dtype=np.float32)
+        if not np.isfinite(torques).all():
+            raise RuntimeError('Motor torque feedback contains nonfinite values')
+        return torques
 
     def check_positions(self, targets):
         if not np.all(np.isfinite(targets) & (self.lower <= targets) & (targets <= self.upper)):

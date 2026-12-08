@@ -4,11 +4,25 @@
   "kp": null,
   "kd": null,
   "torque_limit_nm": null,
+  "fault_torque_limit_nm": null,
   "temperature_limit_c": null,
   "command_timeout_ms": 200,
   "policy": {
     "rough": false,
+    "state_source": "onboard",
     "state_topic": "",
+    "onboard_estimator": {
+      "contact_on_force_n": 10.0,
+      "contact_off_force_n": 5.0,
+      "force_filter_tau_s": 0.02,
+      "velocity_filter_alpha": 0.35,
+      "no_stance_velocity_decay": 0.85,
+      "slip_residual_threshold_m_s": 0.3,
+      "zupt_speed_threshold_m_s": 0.02,
+      "zupt_joint_speed_rad_s": 0.08,
+      "max_planar_speed_m_s": 1.5,
+      "gravity_compensation": true
+    },
     "imu_mount_rpy_deg": [
       null,
       null,

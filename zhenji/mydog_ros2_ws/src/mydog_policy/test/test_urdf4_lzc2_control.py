@@ -61,14 +61,16 @@ class MotionControlTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'did not advance'):
             inbox.state_received(data)
 
-    def _profile(self, mode):
+    def _profile(self, mode, state_source='topic'):
         contract = json.loads((MODELS/'model_contract.json').read_text())
         data = json.loads((MODELS/'motion_profile.example.json').read_text())
         data.update(calibration_reference='synthetic offline fixture', kp=15, kd=1,
                     torque_limit_nm=5, temperature_limit_c=50)
         data['policy'].update(imu_mount_rpy_deg=[0.]*3, imu_gyro_bias_rad_s=[0.]*3,
+                              state_source=state_source,
                               command_min=[-.3, -.2, -.6], command_max=[.5, .2, .6], max_tilt_rad=.3,
-                              start_tolerance_rad=.12, state_skew_ms=10., state_topic='/fixture/estimator')
+                              start_tolerance_rad=.12, state_skew_ms=10.,
+                              state_topic='/fixture/estimator' if state_source == 'topic' else '')
         for joint, motor in zip(contract['joint_order'], data['motors'].values()):
             motor.update(joint=joint, sign=-1, zero_rad=.1, minimum_rad=-2., maximum_rad=2.,
                          max_speed_rad_s=4., max_tracking_error_rad=.4)
@@ -114,4 +116,22 @@ class MotionControlTests(unittest.TestCase):
         self.assertTrue(np.all(control.previous_action == 0.))
         self.assertTrue(np.any(np.abs(control.pending[2]) > 0.))
         control.confirm()
+        np.testing.assert_array_equal(control.previous_action, control.pending[2])
+
+    def test_onboard_policy_runs_without_external_state_topic_and_commits_on_confirm(self):
+        import torch
+
+        torch.set_num_threads(1)
+        profile, inbox = self._profile('policy', state_source='onboard'), MotionInputs()
+        policy = OnnxPolicy(MODELS/'student.onnx', MODELS/'model_contract.json')
+        control = PolicyControl(profile, inbox, policy)
+        actual = profile.zero + profile.sign * control.motion.default
+        observed, latest = make_feedback(actual)
+        inbox.command_received([0., 0., 0.])
+        control.prime(observed, latest)
+        targets = control.propose(observed, latest)
+        self.assertEqual(set(targets), set(MOTOR_IDS))
+        self.assertIsNotNone(control.pending_estimate)
+        control.confirm()
+        self.assertIsNone(control.pending_estimate)
         np.testing.assert_array_equal(control.previous_action, control.pending[2])
