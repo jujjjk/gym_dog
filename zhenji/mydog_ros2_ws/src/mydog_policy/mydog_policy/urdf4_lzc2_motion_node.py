@@ -20,30 +20,35 @@ def _subscriptions(node, mode, stop, inputs, motor_ids, state_topic):
     from sensor_msgs.msg import JointState
     from std_msgs.msg import Empty, Float64, Float64MultiArray
 
-    def receive(consume):
+    def receive(consume, label):
         def callback(message):
             try:
                 consume(message)
             except ValueError as error:
-                node.get_logger().error(f'Invalid control input; stopping: {error}')
-                stop.set()
+                # Never trigger operator ESTOP (torque release) on a bad/stale ROS packet;
+                # drop it so the control loop enters firmware FAULT_HOLD on timeout if needed.
+                node.get_logger().warning(f'Dropping invalid {label} packet: {error}')
         return callback
 
     node.create_subscription(Empty, '~/stop', lambda _: stop.set(), 1)
     if mode == 'jog':
-        node.create_subscription(Float64, '~/jog_offset', receive(lambda msg: inputs.command_received([msg.data])), 1)
+        node.create_subscription(Float64, '~/jog_offset', receive(lambda msg: inputs.command_received([msg.data]), 'jog_offset'), 1)
     elif mode == 'joint':
         def joint_target(msg):
             inputs.command_received(parse_joint_targets(msg.name, msg.position, motor_ids))
 
-        node.create_subscription(JointState, '~/joint_targets', receive(joint_target), 1)
+        node.create_subscription(JointState, '~/joint_targets', receive(joint_target, 'joint_targets'), 1)
     else:
         def velocity(msg):
             inputs.command_received((msg.linear.x, msg.linear.y, msg.angular.z))
 
-        node.create_subscription(Twist, '~/cmd_vel', receive(velocity), 1)
-        state_qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
-        node.create_subscription(Float64MultiArray, state_topic, receive(lambda message: inputs.state_received(message.data)), state_qos)
+        node.create_subscription(Twist, '~/cmd_vel', receive(velocity, 'cmd_vel'), 1)
+        if state_topic:
+            state_qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
+            node.create_subscription(
+                Float64MultiArray, state_topic,
+                receive(lambda message: inputs.state_received(message.data), 'state'), state_qos,
+            )
 
 
 def main():
@@ -115,7 +120,10 @@ def main():
                 controller = PolicyControl(profile, inputs, policy)
                 imu = ImuReader(options['imu_device'])
                 resources.callback(imu.close)
-                node.get_logger().info(f'ONNX policy verified: {policy.model_sha256}. All twelve policy joints mapped.')
+                node.get_logger().info(
+                    f'ONNX policy verified: {policy.model_sha256}. All twelve policy joints mapped. '
+                    f'State source: {profile.state_source}.'
+                )
             callbacks = Thread(target=spin, name='urdf4-ros-input', daemon=True)
             callbacks.start()
             node.get_logger().info(f'Starting active {mode} control. Keep publishing commands; use ~/stop to stop.')
