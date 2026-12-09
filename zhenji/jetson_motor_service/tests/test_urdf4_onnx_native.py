@@ -148,7 +148,8 @@ def synthetic_profile(tmp_path, policy, motion_profile):
     calibration.update(calibration_reference='synthetic native integration fixture', kp=40, kd=1,
                        torque_limit_nm=14, temperature_limit_c=60, command_timeout_ms=200)
     calibration['policy'].update(imu_mount_rpy_deg=[0.]*3, imu_gyro_bias_rad_s=[0.]*3,
-                                 state_source='topic',
+                                 state_source='topic', command_timeout_action='fault',
+                                 stand_up={'enabled': False},
                                  command_min=[-.3, -.2, -.6], command_max=[.5, .2, .6], max_tilt_rad=.3,
                                  start_tolerance_rad=.12, state_skew_ms=10., state_topic='/fixture/test_state')
     # 打乱策略关节到通信槽的顺序，并交替符号和零位，以检验真实映射代码。

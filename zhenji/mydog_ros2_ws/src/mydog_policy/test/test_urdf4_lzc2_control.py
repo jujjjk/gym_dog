@@ -61,13 +61,18 @@ class MotionControlTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'did not advance'):
             inbox.state_received(data)
 
-    def _profile(self, mode, state_source='topic'):
+    def _profile(self, mode, state_source='topic', stand_up_enabled=False, command_timeout_action='fault'):
         contract = json.loads((MODELS/'model_contract.json').read_text())
         data = json.loads((MODELS/'motion_profile.example.json').read_text())
         data.update(calibration_reference='synthetic offline fixture', kp=15, kd=1,
                     torque_limit_nm=5, temperature_limit_c=50)
         data['policy'].update(imu_mount_rpy_deg=[0.]*3, imu_gyro_bias_rad_s=[0.]*3,
                               state_source=state_source,
+                              command_timeout_action=command_timeout_action,
+                              stand_up={'enabled': stand_up_enabled, 'prep_duration_s': 0.3, 'rise_duration_s': 0.5,
+                                        'hold_s': 0.04, 'hip_first_fraction': 0.35, 'settle_joint_speed_rad_s': 0.3,
+                                        'use_nominal_stand_target': True, 'kp': 50.0, 'kd': 1.5,
+                                        'auto_start_policy': False},
                               command_min=[-.3, -.2, -.6], command_max=[.5, .2, .6], max_tilt_rad=.3,
                               start_tolerance_rad=.12, state_skew_ms=10.,
                               state_topic='/fixture/estimator' if state_source == 'topic' else '')

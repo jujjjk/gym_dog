@@ -43,6 +43,7 @@ def _subscriptions(node, mode, stop, inputs, motor_ids, state_topic):
             inputs.command_received((msg.linear.x, msg.linear.y, msg.angular.z))
 
         node.create_subscription(Twist, '~/cmd_vel', receive(velocity, 'cmd_vel'), 1)
+        node.create_subscription(Empty, '~/start_policy', lambda _: inputs.request_policy_start(), 1)
         if state_topic:
             state_qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
             node.create_subscription(
@@ -120,9 +121,16 @@ def main():
                 controller = PolicyControl(profile, inputs, policy)
                 imu = ImuReader(options['imu_device'])
                 resources.callback(imu.close)
+                stand_hint = (
+                    ' Stand-up ramp enabled (auto policy handoff).'
+                    if profile.stand_up_enabled and profile.stand_auto_start_policy
+                    else ' Stand-up ramp enabled; publish ~/start_policy after STAND_HOLD settles.'
+                    if profile.stand_up_enabled
+                    else ''
+                )
                 node.get_logger().info(
                     f'ONNX policy verified: {policy.model_sha256}. All twelve policy joints mapped. '
-                    f'State source: {profile.state_source}.'
+                    f'State source: {profile.state_source}. Timeout action: {profile.command_timeout_action}.{stand_hint}'
                 )
             callbacks = Thread(target=spin, name='urdf4-ros-input', daemon=True)
             callbacks.start()

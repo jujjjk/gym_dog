@@ -204,7 +204,9 @@ def run_motion(*, speed_hz, gap_us, torque_limit_nm, kp, kd, motor_ids, imu, con
                     cycle += 1
                     continue
                 evidence['candidate_unconfirmed'] = True
-                seq = coordinator.submit(targets, cycle=cycle, apply_us=apply_us, deadline_us=deadline_us, kp=kp, kd=kd)
+                step_kp, step_kd = controller.current_gains(kp, kd) if hasattr(controller, 'current_gains') else (kp, kd)
+                seq = coordinator.submit(targets, cycle=cycle, apply_us=apply_us, deadline_us=deadline_us,
+                                         kp=step_kp, kd=step_kd)
                 margin = deadline_us - now_us()
                 previous_margin = evidence['min_host_commit_ack_margin_us']
                 evidence['min_host_commit_ack_margin_us'] = margin if previous_margin is None else min(margin, previous_margin)

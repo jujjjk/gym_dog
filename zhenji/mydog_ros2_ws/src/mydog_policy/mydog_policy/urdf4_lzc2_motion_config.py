@@ -12,6 +12,29 @@ from .urdf4_lzc2_estimator import DEFAULT_ONBOARD_ESTIMATOR_CONFIG, OnboardState
 
 MOTOR_IDS = tuple(motor for ids in IDS.values() for motor in ids)
 DEFAULT_TORQUE_FAULT_MARGIN_NM = 1.5
+# 基于 urdf4_rs01.urdf 计算的最优施力预备姿（URDF 策略坐标，z = -0.12 m，四足位于髋正下方 x = ±0.215 m）。
+# 机身贴地收拢到此姿态后再垂直蹬起，小腿峰值力矩仅 ~5.0 N·m（大腿 ~0.4 N·m），无需外力辅助即可自主站起。
+URDF4_PRE_STAND_POSE_RAD = (
+    0.0, 0.0808, 0.3469,    # FL
+    0.0, -0.0808, -0.3469,  # FR
+    0.0, 0.0808, 0.3469,    # RL
+    0.0, -0.0808, -0.3469,  # RR
+)
+# 任意姿态收腿蓄力 (STAND_PREP) -> 垂直蹬起至名义站立目标 (STAND_RISE) -> 站稳保姿 (STAND_HOLD) -> 热切 ONNX。
+DEFAULT_STAND_UP_CONFIG = {
+    "enabled": False,
+    "pre_stand_pose_rad": list(URDF4_PRE_STAND_POSE_RAD),
+    "prep_duration_s": 1.5,       # 任意姿态收拢到最优施力预备姿的最短时长
+    "rise_duration_s": 2.0,       # 从预备姿垂直蹬起到站立目标的最短时长
+    "hip_first_fraction": 0.35,   # STAND_PREP 阶段前 35% 先收髋关节，防止腿侧向蹭地
+    "hold_s": 0.5,                # 站稳判据连续满足的时间
+    "settle_joint_speed_rad_s": 0.3,
+    "use_nominal_stand_target": True,  # True: 目标为 default + scale*stand_action（含重力补偿，支撑更足且切 ONNX 零跳变）
+    "kp": None,                   # 起立/保姿阶段可选独立 Kp（如 50.0）；null 则沿用顶层 kp
+    "kd": None,                   # 起立/保姿阶段可选独立 Kd（如 1.5）；null 则沿用顶层 kd
+    "auto_start_policy": False,   # False: 站稳后等待 ~/start_policy 再切 ONNX
+}
+COMMAND_TIMEOUT_ACTIONS = ("zero", "fault")
 
 
 class MotionProfile:
@@ -107,6 +130,57 @@ class MotionProfile:
         self.command_timeout_ns = int(float(data['command_timeout_ms']) * 1.e6)
         if not 20_000_000 <= self.command_timeout_ns <= 500_000_000:
             raise ValueError('Command timeout must be between 20 and 500 ms')
+        if mode == 'policy':
+            self._parse_stand_up(spec, model_contract)
+
+    def _parse_stand_up(self, spec, model_contract):
+        action = spec.get('command_timeout_action', 'zero')
+        if action not in COMMAND_TIMEOUT_ACTIONS:
+            raise ValueError('policy.command_timeout_action must be "zero" or "fault"')
+        # zero: 速度指令缺失/超时视为零速原地站立；fault: 缺失即停机保护（原行为）。
+        self.command_timeout_action = action
+        stand = dict(DEFAULT_STAND_UP_CONFIG)
+        overrides = spec.get('stand_up')
+        if overrides is not None:
+            if not isinstance(overrides, dict):
+                raise ValueError('policy.stand_up must be a JSON object')
+            unknown = set(overrides) - set(DEFAULT_STAND_UP_CONFIG)
+            if unknown:
+                raise ValueError(f'Unknown stand_up parameters: {sorted(unknown)}')
+            stand.update(overrides)
+        if (type(stand['enabled']) is not bool or type(stand['auto_start_policy']) is not bool
+                or type(stand['use_nominal_stand_target']) is not bool):
+            raise ValueError('stand_up boolean flags must be boolean')
+        self.stand_up_enabled = stand['enabled']
+        self.stand_prep_duration_s = float(stand['prep_duration_s'])
+        self.stand_rise_duration_s = float(stand['rise_duration_s'])
+        self.stand_hip_first_fraction = float(stand['hip_first_fraction'])
+        self.stand_hold_s = float(stand['hold_s'])
+        self.stand_settle_speed = float(stand['settle_joint_speed_rad_s'])
+        self.stand_use_nominal_target = stand['use_nominal_stand_target']
+        self.stand_auto_start_policy = stand['auto_start_policy']
+        self.stand_kp = self.kp if stand['kp'] is None else float(stand['kp'])
+        self.stand_kd = self.kd if stand['kd'] is None else float(stand['kd'])
+        if not (0.3 <= self.stand_prep_duration_s <= 10. and 0.5 <= self.stand_rise_duration_s <= 10.
+                and 0. <= self.stand_hip_first_fraction <= .6 and 0. <= self.stand_hold_s <= 5.
+                and 0. < self.stand_settle_speed <= 2. and 0. < self.stand_kp <= 500. and 0. < self.stand_kd <= 5.):
+            raise ValueError('Invalid stand_up durations, gains, hip fraction, hold time, or settle speed')
+        order = model_contract['joint_order']
+        default = np.array([model_contract['default_joint_angles'][name] for name in order], dtype=np.float32)
+        if self.stand_use_nominal_target:
+            scales = np.array([model_contract['control']['action_scale_by_joint'][n.split('_')[1]] for n in order],
+                              dtype=np.float32)
+            stand_action = np.asarray(model_contract['stand_action'], dtype=np.float32)
+            stand_policy_target = (default + scales * stand_action).astype(np.float32)
+        else:
+            stand_policy_target = default
+        pre_stand_policy = self._vector(stand['pre_stand_pose_rad'], 12)
+        # 预备蓄力姿与最终站立目标（电机原始坐标）必须均落在实测标定软限位内。
+        self.pre_stand_motor_target = (self.zero + self.sign * pre_stand_policy).astype(np.float32)
+        self.stand_motor_target = (self.zero + self.sign * stand_policy_target).astype(np.float32)
+        if self.stand_up_enabled:
+            self.check_positions(self.pre_stand_motor_target)
+            self.check_positions(self.stand_motor_target)
 
     @staticmethod
     def _vector(values, width):

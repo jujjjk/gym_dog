@@ -12,12 +12,35 @@ from .observation_pipeline import mount_rotation, quaternion_matrix
 from .urdf4_lzc2_estimator import OnboardStateEstimator
 
 
+PHASE_STAND_PREP = 'STAND_PREP'
+PHASE_STAND_RISE = 'STAND_RISE'
+PHASE_STAND_HOLD = 'STAND_HOLD'
+PHASE_POLICY = 'POLICY'
+_HIP_INDICES = (0, 3, 6, 9)
+_LEG_INDICES = (1, 2, 4, 5, 7, 8, 10, 11)
+_SMOOTHERSTEP_MAX_DERIV = 1.875
+
+
+def _smootherstep(progress):
+    s = float(np.clip(progress, 0.0, 1.0))
+    return s * s * s * (s * (6.0 * s - 15.0) + 10.0)
+
+
 class MotionInputs:
     def __init__(self):
         self.command_stamp = 0
         self.command = None
         self.states = deque(maxlen=16)
+        self._policy_start = False
         self.lock = Lock()
+
+    def request_policy_start(self):
+        with self.lock:
+            self._policy_start = True
+
+    def policy_start_requested(self):
+        with self.lock:
+            return self._policy_start
 
     def command_received(self, values):
         values = np.asarray(values, dtype=np.float32)
@@ -45,6 +68,12 @@ class MotionInputs:
         with self.lock:
             if self.command is None or not 0 <= monotonic_ns()-self.command_stamp <= expiry_ns:
                 raise InputUnavailable('Missing or stale motor/velocity command')
+            return self.command
+
+    def current_command_or_zero(self, expiry_ns, width=3):
+        with self.lock:
+            if self.command is None or not 0 <= monotonic_ns()-self.command_stamp <= expiry_ns:
+                return np.zeros(width, dtype=np.float32)
             return self.command
 
     def matching_state(self, reference_ns, skew_ns):
@@ -135,23 +164,55 @@ class PolicyControl:
         self.pending_estimate = None
         self.previous_action = np.zeros(12, dtype=np.float32)
         self.warmed = False
+        self.phase = PHASE_STAND_PREP if profile.stand_up_enabled else PHASE_POLICY
+        self.runtime = None
+        self.prep_start = None
+        self.prep_step = 0
+        self.prep_hip_steps = 0
+        self.prep_total_steps = 0
+        self.rise_start = None
+        self.rise_step = 0
+        self.rise_total_steps = 0
+        self.hold_steps = 0
+        self.hold_required_steps = max(1, round(profile.stand_hold_s / float(self.motion.dt))) if profile.stand_hold_s > 0 else 0
+        self._hold_announced = False
+        self._pending_phase = None
+
+    def current_gains(self, default_kp, default_kd):
+        """起立与站稳保姿阶段使用独立 stand_kp/kd 提供充足支撑力，切入 ONNX 后恢复策略增益。"""
+        if self.phase != PHASE_POLICY:
+            return self.profile.stand_kp, self.profile.stand_kd
+        return default_kp, default_kd
+
+    def _read_command(self):
+        profile = self.profile
+        if profile.command_timeout_action == 'zero':
+            cmd = self.inputs.current_command_or_zero(profile.command_timeout_ns, 3)
+        else:
+            cmd = self.inputs.current_command(profile.command_timeout_ns)
+        if not np.all((profile.command_min <= cmd) & (cmd <= profile.command_max)):
+            raise ValueError('Velocity request outside the calibrated command envelope')
+        return cmd
+
+    def _read_imu_and_motors(self, observed, latest):
+        profile = self.profile
+        imu = observed['imu']['values']
+        imu_rotation = quaternion_matrix(imu['quat']) @ self.mount.T
+        if imu_rotation[2, 2] < np.cos(profile.max_tilt_rad):
+            raise RuntimeError('Base pitch/roll exceeded the calibrated limit')
+        gyro = self.mount @ (np.asarray(imu['gyro']) - profile.gyro_bias)
+        q, dq, actual = profile.observations(observed, latest)
+        return imu_rotation, gyro, q, dq, actual
 
     def _read(self, observed, latest, *, reset_estimator=False):
         from .urdf4_lzc2_runtime import TransitionSensors
 
         profile = self.profile
-        cmd = self.inputs.current_command(profile.command_timeout_ns)
-        if not np.all((profile.command_min <= cmd) & (cmd <= profile.command_max)):
-            raise ValueError('Velocity request outside the calibrated command envelope')
-        imu = observed['imu']['values']
-        imu_rotation = quaternion_matrix(imu['quat']) @ self.mount.T
-        gyro = self.mount @ (np.asarray(imu['gyro']) - profile.gyro_bias)
-        q, dq, actual = profile.observations(observed, latest)
+        cmd = self._read_command()
+        imu_rotation, gyro, q, dq, actual = self._read_imu_and_motors(observed, latest)
         q_policy = (q - profile.zero) * profile.sign
         dq_policy = dq * profile.sign
         if self.estimator is not None:
-            if imu_rotation[2, 2] < np.cos(profile.max_tilt_rad):
-                raise RuntimeError('Base pitch/roll exceeded the calibrated limit')
             tau_policy = profile.motor_torques(latest) * profile.sign
             if reset_estimator:
                 raw_sensors = self.estimator.reset(q_policy, dq_policy, tau_policy, imu_rotation, gyro)
@@ -167,31 +228,179 @@ class PolicyControl:
         xy, orientation, velocity = state[:2], state[2:6], state[6:9]
         orientation_wxyz = orientation[[3, 0, 1, 2]]
         rotation = quaternion_matrix(orientation_wxyz)
-        if min(rotation[2, 2], imu_rotation[2, 2]) < np.cos(profile.max_tilt_rad):
+        if rotation[2, 2] < np.cos(profile.max_tilt_rad):
             raise RuntimeError('Base pitch/roll exceeded the calibrated limit')
         sensors = TransitionSensors(xy, orientation, velocity, gyro, -rotation[2],
                                     q_policy, dq_policy,
                                     state[9:13].astype(bool), state[13:21].reshape(4, 2), state[21:25])
         return cmd, sensors, actual, None
 
-    def prime(self, observed, latest):
+    def _warmup_policy(self, sensors):
         from .urdf4_lzc2_runtime import TransitionRuntime
+
+        if self.warmed:
+            return
+        zero_cmd = np.zeros(3, dtype=np.float32)
+        zero_action = np.zeros(12, dtype=np.float32)
+        warmup = TransitionRuntime(self.policy.contract, sensors, rough=self.profile.rough)
+        for _ in range(20):
+            self.policy.infer(warmup.observe(sensors, zero_cmd, zero_action))
+        self.warmed = True
+
+    def _plan_stand_prep(self, start_motor_q):
+        profile = self.profile
+        dt = float(self.motion.dt)
+        target = profile.pre_stand_motor_target
+        delta = np.abs(target - start_motor_q)
+        safe_speed = np.maximum(profile.speed * np.float32(0.8), np.float32(0.1))
+        hip_frac = profile.stand_hip_first_fraction
+        if hip_frac > 0.0:
+            hip_min_s = float(np.max(_SMOOTHERSTEP_MAX_DERIV * delta[list(_HIP_INDICES)] / safe_speed[list(_HIP_INDICES)]))
+            leg_min_s = float(np.max(_SMOOTHERSTEP_MAX_DERIV * delta[list(_LEG_INDICES)] / safe_speed[list(_LEG_INDICES)]))
+            hip_s = max(profile.stand_prep_duration_s * hip_frac, hip_min_s)
+            leg_s = max(profile.stand_prep_duration_s * (1.0 - hip_frac), leg_min_s)
+            self.prep_hip_steps = max(1, int(np.ceil(hip_s / dt)))
+            self.prep_total_steps = self.prep_hip_steps + max(1, int(np.ceil(leg_s / dt)))
+        else:
+            total_min_s = float(np.max(_SMOOTHERSTEP_MAX_DERIV * delta / safe_speed))
+            total_s = max(profile.stand_prep_duration_s, total_min_s)
+            self.prep_hip_steps = 0
+            self.prep_total_steps = max(1, int(np.ceil(total_s / dt)))
+
+    def _plan_stand_rise(self, rise_start_q):
+        profile = self.profile
+        dt = float(self.motion.dt)
+        delta = np.abs(profile.stand_motor_target - rise_start_q)
+        safe_speed = np.maximum(profile.speed * np.float32(0.8), np.float32(0.1))
+        total_min_s = float(np.max(_SMOOTHERSTEP_MAX_DERIV * delta / safe_speed))
+        total_s = max(profile.stand_rise_duration_s, total_min_s)
+        self.rise_total_steps = max(1, int(np.ceil(total_s / dt)))
+
+    def _stand_prep_desired(self, next_step):
+        target = self.profile.pre_stand_motor_target
+        if self.prep_hip_steps == 0:
+            s = _smootherstep(next_step / self.prep_total_steps)
+            return (self.prep_start + (target - self.prep_start) * np.float32(s)).astype(np.float32)
+        desired = self.prep_start.copy()
+        s_hip = _smootherstep(next_step / self.prep_hip_steps)
+        for idx in _HIP_INDICES:
+            desired[idx] = self.prep_start[idx] + (target[idx] - self.prep_start[idx]) * np.float32(s_hip)
+        if next_step > self.prep_hip_steps:
+            leg_steps = self.prep_total_steps - self.prep_hip_steps
+            s_leg = _smootherstep((next_step - self.prep_hip_steps) / leg_steps)
+            for idx in _LEG_INDICES:
+                desired[idx] = self.prep_start[idx] + (target[idx] - self.prep_start[idx]) * np.float32(s_leg)
+        return desired
+
+    def _stand_rise_desired(self, next_step):
+        s = _smootherstep(next_step / self.rise_total_steps)
+        target = self.profile.stand_motor_target
+        return (self.rise_start + (target - self.rise_start) * np.float32(s)).astype(np.float32)
+
+    def prime(self, observed, latest):
+        from .urdf4_lzc2_runtime import TransitionRuntime, TransitionSensors
+
+        if self.profile.stand_up_enabled:
+            _, _, _, _, actual = self._read_imu_and_motors(observed, latest)
+            if not self.warmed:
+                # Warm up ONNX before ARM so the later STAND_HOLD -> POLICY handoff has zero first-frame spike.
+                warmup_sensors = TransitionSensors(
+                    np.zeros(2, dtype=np.float32),
+                    np.array([0., 0., 0., 1.], dtype=np.float32),
+                    np.zeros(3, dtype=np.float32),
+                    np.zeros(3, dtype=np.float32),
+                    np.array([0., 0., -1.], dtype=np.float32),
+                    self.motion.default.copy(),
+                    np.zeros(12, dtype=np.float32),
+                    np.ones(4, dtype=bool),
+                    np.zeros((4, 2), dtype=np.float32),
+                    np.full(4, 30., dtype=np.float32),
+                )
+                self._warmup_policy(warmup_sensors)
+            self.prep_start = actual.copy()
+            self._plan_stand_prep(self.prep_start)
+            self.rise_start = self.profile.pre_stand_motor_target.copy()
+            self._plan_stand_rise(self.rise_start)
+            self.phase = PHASE_STAND_PREP
+            self.prep_step = 0
+            self.rise_step = 0
+            self.hold_steps = 0
+            self._hold_announced = False
+            self.runtime = None
+            self.previous = actual.copy()
+            self.previous_action = np.zeros(12, dtype=np.float32)
+            self.motion.joint_target = (actual - self.profile.zero) * self.profile.sign
+            self.motion.joint_rate = np.zeros(12, dtype=np.float32)
+            self.pending = None
+            self.pending_estimate = None
+            self._pending_phase = None
+            return
 
         cmd, sensors, actual, _ = self._read(observed, latest, reset_estimator=True)
         if np.any(cmd) or np.any(np.abs(sensors.q-self.motion.default) > self.profile.start_tolerance_rad):
             raise InputUnavailable('Policy startup requires zero velocity command and calibrated starting posture')
-        if not self.warmed:
-            warmup = TransitionRuntime(self.policy.contract, sensors, rough=self.profile.rough)
-            for _ in range(20):
-                self.policy.infer(warmup.observe(sensors, cmd, self.previous_action))
-            self.warmed = True
+        self._warmup_policy(sensors)
+        self.phase = PHASE_POLICY
         self.runtime = TransitionRuntime(self.policy.contract, sensors, rough=self.profile.rough)
         self.motion.joint_target = (actual-self.profile.zero)*self.profile.sign
+        self.motion.joint_rate = np.zeros(12, dtype=np.float32)
         self.previous = actual
         self.pending_estimate = None
+        self._pending_phase = None
 
     def propose(self, observed, latest):
-        cmd, sensors, actual, pending_estimate = self._read(observed, latest, reset_estimator=False)
+        from .urdf4_lzc2_runtime import TransitionRuntime
+
+        if self.phase == PHASE_STAND_PREP:
+            _, _, _, _, actual = self._read_imu_and_motors(observed, latest)
+            next_step = self.prep_step + 1
+            desired = self._stand_prep_desired(next_step)
+            bounded, targets = self.profile.targets(actual, self.previous, desired, bound_rate=True)
+            next_phase = PHASE_STAND_RISE if next_step >= self.prep_total_steps else PHASE_STAND_PREP
+            self._pending_phase = (next_phase, next_step, 0, 0, bounded)
+            self.pending = None
+            self.pending_estimate = None
+            return targets
+
+        if self.phase == PHASE_STAND_RISE:
+            _, _, _, _, actual = self._read_imu_and_motors(observed, latest)
+            next_step = self.rise_step + 1
+            desired = self._stand_rise_desired(next_step)
+            bounded, targets = self.profile.targets(actual, self.previous, desired, bound_rate=True)
+            next_phase = PHASE_STAND_HOLD if next_step >= self.rise_total_steps else PHASE_STAND_RISE
+            self._pending_phase = (next_phase, self.prep_step, next_step, 0, bounded)
+            self.pending = None
+            self.pending_estimate = None
+            return targets
+
+        if self.phase == PHASE_STAND_HOLD:
+            _, _, _, dq, actual = self._read_imu_and_motors(observed, latest)
+            bounded, targets = self.profile.targets(actual, self.previous, self.profile.stand_motor_target, bound_rate=True)
+            q_policy = (actual - self.profile.zero) * self.profile.sign
+            dq_policy = dq * self.profile.sign
+            settled = (
+                bool(np.all(np.abs(q_policy - self.motion.default) <= self.profile.start_tolerance_rad))
+                and bool(np.all(np.abs(dq_policy) <= self.profile.stand_settle_speed))
+            )
+            next_hold = self.hold_steps + 1 if settled else 0
+            hold_done = next_hold >= self.hold_required_steps
+            trigger = self.profile.stand_auto_start_policy or self.inputs.policy_start_requested()
+            if hold_done and not trigger and not self._hold_announced:
+                print('URDF4 STAND_HOLD settled; publish ~/start_policy to enter ONNX policy.', flush=True)
+                self._hold_announced = True
+            next_phase = PHASE_POLICY if (hold_done and trigger) else PHASE_STAND_HOLD
+            self._pending_phase = (next_phase, self.prep_step, self.rise_step, next_hold, bounded)
+            self.pending = None
+            self.pending_estimate = None
+            return targets
+
+        reset_now = self.runtime is None
+        cmd, sensors, actual, pending_estimate = self._read(observed, latest, reset_estimator=reset_now)
+        if reset_now:
+            self.runtime = TransitionRuntime(self.policy.contract, sensors, rough=self.profile.rough)
+            self.motion.joint_target = (actual - self.profile.zero) * self.profile.sign
+            self.motion.joint_rate = np.zeros(12, dtype=np.float32)
+            self.previous_action = np.zeros(12, dtype=np.float32)
         raw = self.policy.infer(self.runtime.observe(sensors, cmd, self.previous_action))
         q, rate = self.motion.preview_target(raw)
         desired = self.profile.zero+self.profile.sign*q
@@ -199,9 +408,34 @@ class PolicyControl:
         clipped = np.clip(raw, -self.motion.action_limit, self.motion.action_limit)
         self.pending = q, rate, clipped, bounded
         self.pending_estimate = pending_estimate
+        self._pending_phase = None
         return targets
 
     def confirm(self):
+        if self._pending_phase is not None:
+            next_phase, next_prep, next_rise, next_hold, bounded = self._pending_phase
+            previous_phase = self.phase
+            self.phase = next_phase
+            self.prep_step = next_prep
+            self.rise_step = next_rise
+            self.hold_steps = next_hold
+            self.previous = bounded
+            self._pending_phase = None
+            if previous_phase == PHASE_STAND_PREP and next_phase == PHASE_STAND_RISE:
+                # Re-anchor STAND_RISE from the confirmed end-of-prep target for C0/C1 continuity.
+                self.rise_start = bounded.copy()
+                self._plan_stand_rise(self.rise_start)
+                print('URDF4 STAND_PREP complete -> lifting vertically in STAND_RISE.', flush=True)
+            elif previous_phase == PHASE_STAND_RISE and next_phase == PHASE_STAND_HOLD:
+                print('URDF4 STAND_RISE complete -> entering STAND_HOLD.', flush=True)
+            elif previous_phase == PHASE_STAND_HOLD and next_phase == PHASE_POLICY:
+                self.runtime = None
+                self.previous_action = np.zeros(12, dtype=np.float32)
+                self.motion.joint_target = (bounded - self.profile.zero) * self.profile.sign
+                self.motion.joint_rate = np.zeros(12, dtype=np.float32)
+                print('URDF4 STAND_HOLD -> entering ONNX POLICY closed loop.', flush=True)
+            return
+
         self.motion.joint_target, self.motion.joint_rate, self.previous_action, self.previous = self.pending
         if self.estimator is not None and self.pending_estimate is not None:
             self.estimator.commit(self.pending_estimate)
