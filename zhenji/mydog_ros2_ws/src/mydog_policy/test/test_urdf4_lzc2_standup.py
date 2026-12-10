@@ -185,11 +185,11 @@ class Urdf4StandUpStateMachineTests(unittest.TestCase):
             self.assertEqual(stub_policy.infer_calls, 20)
             self.assertEqual(ctrl.phase, PHASE_STAND_PREP)
 
-            # First STAND_PREP tick: hips move toward pre_stand_pose while thigh/calf stay put
+            # First STAND_PREP tick: hips and thighs move toward pre_stand_pose (thigh-back) while calves stay put
             first_targets = ctrl.propose(observed, latest)
             first_vec = np.array([first_targets[m] for m in profile.motor_ids], dtype=np.float32)
-            self.assertTrue(np.any(np.abs(first_vec[[0, 3, 6, 9]] - current_motor_q[[0, 3, 6, 9]]) > 1e-5))
-            np.testing.assert_allclose(first_vec[[1, 2, 4, 5, 7, 8, 10, 11]], current_motor_q[[1, 2, 4, 5, 7, 8, 10, 11]], atol=1e-6)
+            self.assertTrue(np.any(np.abs(first_vec[[0, 1, 3, 4, 6, 7, 9, 10]] - current_motor_q[[0, 1, 3, 4, 6, 7, 9, 10]]) > 1e-5))
+            np.testing.assert_allclose(first_vec[[2, 5, 8, 11]], current_motor_q[[2, 5, 8, 11]], atol=1e-6)
 
             # Unconfirmed propose() does NOT advance prep_step
             self.assertEqual(ctrl.prep_step, 0)

@@ -166,14 +166,13 @@ def run_motion(*, speed_hz, gap_us, torque_limit_nm, kp, kd, motor_ids, imu, con
                 evidence['skipped_cycles'] += 1
                 if consecutive_skipped > evidence['max_consecutive_skipped_cycles']:
                     evidence['max_consecutive_skipped_cycles'] = consecutive_skipped
-                # Keep MCU clock_locked (<100 ms) and host observation history (<40 ms gap) alive across HOLD.
+                # Keep MCU clock_locked (<100 ms) and host observation history (<30 ms gap) alive across HOLD.
                 now = now_us()
                 if now - last_sync_us >= SYNC_KEEPALIVE_US:
                     coordinator.sync(skip_status=True)
                     last_sync_us = now_us()
-                if now_us() - last_sample_us >= SAMPLE_KEEPALIVE_US:
-                    coordinator.sample()
-                    last_sample_us = now_us()
+                coordinator.sample()
+                last_sample_us = now_us()
 
             cycle = 1
             confirmed_cycles = 0
@@ -187,7 +186,7 @@ def run_motion(*, speed_hz, gap_us, torque_limit_nm, kp, kd, motor_ids, imu, con
                     cycle += 1
                     continue
                 coordinator.refresh_clocks()
-                if cycle == 1:
+                if cycle == 1 or consecutive_skipped > 0:
                     coordinator.sample()
                     last_sample_us = now_us()
                 if cycle > 4 and any(coordinator.latest[motor]['mode'] != 2 for motor in selected):

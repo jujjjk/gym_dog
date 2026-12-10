@@ -17,6 +17,9 @@ PHASE_STAND_RISE = 'STAND_RISE'
 PHASE_STAND_HOLD = 'STAND_HOLD'
 PHASE_POLICY = 'POLICY'
 _HIP_INDICES = (0, 3, 6, 9)
+_THIGH_INDICES = (1, 4, 7, 10)
+_CALF_INDICES = (2, 5, 8, 11)
+_PREP_FIRST_INDICES = _HIP_INDICES + _THIGH_INDICES
 _LEG_INDICES = (1, 2, 4, 5, 7, 8, 10, 11)
 _SMOOTHERSTEP_MAX_DERIV = 1.875
 
@@ -255,10 +258,10 @@ class PolicyControl:
         safe_speed = np.maximum(profile.speed * np.float32(0.8), np.float32(0.1))
         hip_frac = profile.stand_hip_first_fraction
         if hip_frac > 0.0:
-            hip_min_s = float(np.max(_SMOOTHERSTEP_MAX_DERIV * delta[list(_HIP_INDICES)] / safe_speed[list(_HIP_INDICES)]))
-            leg_min_s = float(np.max(_SMOOTHERSTEP_MAX_DERIV * delta[list(_LEG_INDICES)] / safe_speed[list(_LEG_INDICES)]))
-            hip_s = max(profile.stand_prep_duration_s * hip_frac, hip_min_s)
-            leg_s = max(profile.stand_prep_duration_s * (1.0 - hip_frac), leg_min_s)
+            first_min_s = float(np.max(_SMOOTHERSTEP_MAX_DERIV * delta[list(_PREP_FIRST_INDICES)] / safe_speed[list(_PREP_FIRST_INDICES)]))
+            calf_min_s = float(np.max(_SMOOTHERSTEP_MAX_DERIV * delta[list(_CALF_INDICES)] / safe_speed[list(_CALF_INDICES)]))
+            hip_s = max(profile.stand_prep_duration_s * hip_frac, first_min_s)
+            leg_s = max(profile.stand_prep_duration_s * (1.0 - hip_frac), calf_min_s)
             self.prep_hip_steps = max(1, int(np.ceil(hip_s / dt)))
             self.prep_total_steps = self.prep_hip_steps + max(1, int(np.ceil(leg_s / dt)))
         else:
@@ -282,14 +285,14 @@ class PolicyControl:
             s = _smootherstep(next_step / self.prep_total_steps)
             return (self.prep_start + (target - self.prep_start) * np.float32(s)).astype(np.float32)
         desired = self.prep_start.copy()
-        s_hip = _smootherstep(next_step / self.prep_hip_steps)
-        for idx in _HIP_INDICES:
-            desired[idx] = self.prep_start[idx] + (target[idx] - self.prep_start[idx]) * np.float32(s_hip)
+        s_first = _smootherstep(next_step / self.prep_hip_steps)
+        for idx in _PREP_FIRST_INDICES:
+            desired[idx] = self.prep_start[idx] + (target[idx] - self.prep_start[idx]) * np.float32(s_first)
         if next_step > self.prep_hip_steps:
-            leg_steps = self.prep_total_steps - self.prep_hip_steps
-            s_leg = _smootherstep((next_step - self.prep_hip_steps) / leg_steps)
-            for idx in _LEG_INDICES:
-                desired[idx] = self.prep_start[idx] + (target[idx] - self.prep_start[idx]) * np.float32(s_leg)
+            calf_steps = self.prep_total_steps - self.prep_hip_steps
+            s_calf = _smootherstep((next_step - self.prep_hip_steps) / calf_steps)
+            for idx in _CALF_INDICES:
+                desired[idx] = self.prep_start[idx] + (target[idx] - self.prep_start[idx]) * np.float32(s_calf)
         return desired
 
     def _stand_rise_desired(self, next_step):
@@ -355,6 +358,15 @@ class PolicyControl:
             _, _, _, _, actual = self._read_imu_and_motors(observed, latest)
             next_step = self.prep_step + 1
             desired = self._stand_prep_desired(next_step)
+            if next_step % 25 == 0 or next_step == self.prep_total_steps:
+                torques = self.profile.motor_torques(latest)
+                print(
+                    f'[PREP {next_step}/{self.prep_total_steps}] '
+                    f'FL({actual[1]:+.2f},{actual[2]:+.2f}) FR({actual[4]:+.2f},{actual[5]:+.2f}) '
+                    f'RL({actual[7]:+.2f},{actual[8]:+.2f}) RR({actual[10]:+.2f},{actual[11]:+.2f}) '
+                    f'max|tau|={float(np.max(np.abs(torques))):.2f}Nm',
+                    flush=True,
+                )
             bounded, targets = self.profile.targets(actual, self.previous, desired, bound_rate=True)
             next_phase = PHASE_STAND_RISE if next_step >= self.prep_total_steps else PHASE_STAND_PREP
             self._pending_phase = (next_phase, next_step, 0, 0, bounded)
@@ -366,6 +378,15 @@ class PolicyControl:
             _, _, _, _, actual = self._read_imu_and_motors(observed, latest)
             next_step = self.rise_step + 1
             desired = self._stand_rise_desired(next_step)
+            if next_step % 25 == 0 or next_step == self.rise_total_steps:
+                torques = self.profile.motor_torques(latest)
+                print(
+                    f'[RISE {next_step}/{self.rise_total_steps}] '
+                    f'FL({actual[1]:+.2f},{actual[2]:+.2f}) FR({actual[4]:+.2f},{actual[5]:+.2f}) '
+                    f'RL({actual[7]:+.2f},{actual[8]:+.2f}) RR({actual[10]:+.2f},{actual[11]:+.2f}) '
+                    f'max|tau|={float(np.max(np.abs(torques))):.2f}Nm',
+                    flush=True,
+                )
             bounded, targets = self.profile.targets(actual, self.previous, desired, bound_rate=True)
             next_phase = PHASE_STAND_HOLD if next_step >= self.rise_total_steps else PHASE_STAND_RISE
             self._pending_phase = (next_phase, self.prep_step, next_step, 0, bounded)

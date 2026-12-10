@@ -134,6 +134,7 @@ class MotionControlTests(unittest.TestCase):
         observed, latest = make_feedback(actual)
         inbox.command_received([0., 0., 0.])
         control.prime(observed, latest)
+        inbox.command_received([0., 0., 0.])
         targets = control.propose(observed, latest)
         self.assertEqual(set(targets), set(MOTOR_IDS))
         self.assertIsNotNone(control.pending_estimate)
