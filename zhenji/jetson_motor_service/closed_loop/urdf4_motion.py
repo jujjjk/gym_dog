@@ -98,6 +98,7 @@ def run_motion(*, speed_hz, gap_us, torque_limit_nm, kp, kd, motor_ids, imu, con
                stop_requested, ready_timeout_s) -> dict:
     """执行已获外层许可的控制，逐帧确认双板和电机 CAN TX 证据。"""
     _check_motion_limits(torque_limit_nm, kp, kd, ready_timeout_s)
+    needs_confirmed_observation = getattr(controller, 'needs_confirmed_observation', None)
     selected = frozenset(motor_ids)
     if not selected or len(selected) != len(motor_ids) or not selected.issubset(MOTORS):
         raise ValueError('Select at least one valid LZC2 motor ID without duplicates')
@@ -226,6 +227,8 @@ def run_motion(*, speed_hz, gap_us, torque_limit_nm, kp, kd, motor_ids, imu, con
                 consecutive_skipped = 0
                 evidence.update(confirmed_cycles=confirmed_cycles, last_confirmed_seq=seq, candidate_unconfirmed=False,
                                 last_confirmed_tx_masks_by_board=mask_report)
+                if needs_confirmed_observation is not None and needs_confirmed_observation():
+                    controller.observe_confirmed(coordinator.observation(imu), latest)
                 cycle += 1
         except (_StopRequested, KeyboardInterrupt):
             evidence['uncertain'] = coordinator.uncertain or (arming_started and not evidence['arm_acknowledged'])

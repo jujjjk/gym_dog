@@ -418,8 +418,8 @@ class OnboardStateEstimator:
             snapshot.foot_load.astype(np.float32),
         )
 
-    def reset(self, q_policy, dq_policy, tau_policy, rotation_wb, gyro_body):
-        """以当前静止站立快照初始化估计器，不引入滤波滞后。"""
+    def preview_reset(self, q_policy, dq_policy, tau_policy, rotation_wb, gyro_body):
+        """推演静止站立快照，等待 CAN TX 确认后再提交。"""
         rot = np.asarray(rotation_wb, dtype=np.float64).reshape(3, 3)
         gravity_body, _, foot_vel_rel_body, raw_load = self._compute_feet(
             q_policy, dq_policy, tau_policy, rot, gyro_body
@@ -431,10 +431,16 @@ class OnboardStateEstimator:
             foot_load=raw_load.copy(),
             contacts=contacts.copy(),
         )
-        self.state = snapshot
         foot_vel_world = (rot @ foot_vel_rel_body.T).T
         quat_xyzw = rotation_to_quat_xyzw(rot)
-        return self._pack(snapshot, quat_xyzw, gyro_body, gravity_body, q_policy, dq_policy, foot_vel_world[:, :2])
+        sensors = self._pack(snapshot, quat_xyzw, gyro_body, gravity_body, q_policy, dq_policy, foot_vel_world[:, :2])
+        return sensors, snapshot
+
+    def reset(self, q_policy, dq_policy, tau_policy, rotation_wb, gyro_body):
+        """以当前静止站立快照初始化估计器，不引入滤波滞后。"""
+        sensors, snapshot = self.preview_reset(q_policy, dq_policy, tau_policy, rotation_wb, gyro_body)
+        self.commit(snapshot)
+        return sensors
 
     def preview(self, q_policy, dq_policy, tau_policy, rotation_wb, gyro_body, dt=0.02):
         """推演下一帧本体估计结果，不直接写回内部状态；确认 CAN TX 后再调用 commit()。"""

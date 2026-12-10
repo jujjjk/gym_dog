@@ -2,6 +2,7 @@
 """验证四阶段自主起立 (STAND_PREP -> STAND_RISE -> STAND_HOLD -> POLICY) 状态机与独立增益切换。"""
 
 import json
+from concurrent.futures import Future
 from pathlib import Path
 import sys
 import tempfile
@@ -63,6 +64,9 @@ class _FakeTransitionRuntime:
         self.init_sensors = sensors
         self.rough = rough
         self.observe_calls = []
+
+    def reset_start_pose(self, sensors):
+        self.init_sensors = sensors
 
     def observe(self, sensors, cmd, previous_action):
         self.observe_calls.append((np.asarray(cmd, dtype=np.float32).copy(), np.asarray(previous_action, dtype=np.float32).copy()))
@@ -173,6 +177,7 @@ class Urdf4StandUpStateMachineTests(unittest.TestCase):
 
         with self._run_with_stubs():
             ctrl = PolicyControl(profile, inbox, stub_policy)
+            self.addCleanup(ctrl.close)
             self.assertEqual(ctrl.phase, PHASE_STAND_PREP)
             self.assertEqual(ctrl.current_gains(profile.kp, profile.kd), (55.0, 1.6))
 
@@ -225,22 +230,51 @@ class Urdf4StandUpStateMachineTests(unittest.TestCase):
             self.assertEqual(ctrl.phase, PHASE_STAND_HOLD)
             self.assertEqual(ctrl.current_gains(profile.kp, profile.kd), (55.0, 1.6))
 
-            # Operator publishes ~/start_policy -> hot handoff into POLICY & switches gains to profile.kp/kd
+            # The first policy frame keeps the last stand command and gains even when ONNX is ready.
             inbox.request_policy_start()
             observed, latest = _make_feedback(actual_with_sag)
-            ctrl.propose(observed, latest)
+            last_hold = ctrl.propose(observed, latest)
             ctrl.confirm()
             self.assertEqual(ctrl.phase, PHASE_POLICY)
-            self.assertEqual(ctrl.current_gains(profile.kp, profile.kd), (40.0, 1.0))
-
-            # Phase 4: First POLICY tick runs ONNX with zero cmd_vel (timeout_action='zero')
-            observed, latest = _make_feedback(actual_with_sag)
-            targets = ctrl.propose(observed, latest)
-            self.assertEqual(set(targets), set(MOTOR_IDS))
+            self.assertEqual(stub_policy.infer_calls, 20)
+            before_reset = ctrl.estimator.state
+            self.assertEqual(ctrl.propose(observed, latest), last_hold)
+            self.assertIs(ctrl.estimator.state, before_reset)
+            self.assertEqual(ctrl.runtime.observe_calls, [])
+            ctrl.observe_confirmed(observed, latest)
+            ctrl._inference_future.result(timeout=2)
             self.assertEqual(stub_policy.infer_calls, 21)
             np.testing.assert_array_equal(ctrl.runtime.observe_calls[-1][0], np.zeros(3, dtype=np.float32))
+            self.assertEqual(ctrl.propose(observed, latest), last_hold)
+            self.assertEqual(ctrl.current_gains(profile.kp, profile.kd), (55.0, 1.6))
+            ctrl.confirm()
+            ctrl.observe_confirmed(observed, latest)
+
+            proposal = ctrl.propose(observed, latest)
+            step_gains = ctrl.current_gains(profile.kp, profile.kd)
+            self.assertGreater(step_gains[0], 40.0)
+            self.assertLess(step_gains[0], 55.0)
+            self.assertEqual(ctrl.propose(observed, latest), proposal)
+            self.assertEqual(ctrl.current_gains(profile.kp, profile.kd), step_gains)
+            np.testing.assert_array_equal(ctrl.previous_action, np.zeros(12, dtype=np.float32))
             ctrl.confirm()
             np.testing.assert_array_equal(ctrl.previous_action, np.full(12, 0.05, dtype=np.float32))
+            ctrl.observe_confirmed(observed, latest)
+            ctrl._inference_future.result(timeout=2)
+
+            # A single late inference reuses the confirmed target and gains without queueing more work.
+            delayed = Future()
+            ctrl._inference_future = delayed
+            ctrl._ready_action = None
+            last_confirmed = dict(zip(profile.motor_ids, map(float, ctrl.previous)))
+            self.assertEqual(ctrl.propose(observed, latest), last_confirmed)
+            self.assertEqual(ctrl.current_gains(profile.kp, profile.kd), step_gains)
+            delayed.set_result(np.full(12, 0.05, dtype=np.float32))
+            ctrl.confirm()
+            ctrl.observe_confirmed(observed, latest)
+            self.assertIsNot(ctrl._inference_future, delayed)
+            self.assertIsNotNone(ctrl._ready_action)
+            ctrl._inference_future.result(timeout=2)
 
     def test_auto_start_policy_and_fault_timeout_action(self):
         profile = self._build_profile(
@@ -260,6 +294,7 @@ class Urdf4StandUpStateMachineTests(unittest.TestCase):
 
         with self._run_with_stubs():
             ctrl = PolicyControl(profile, inbox, stub_policy)
+            self.addCleanup(ctrl.close)
             current_motor_q = profile.pre_stand_motor_target.copy()
             observed, latest = _make_feedback(current_motor_q)
             ctrl.prime(observed, latest)
@@ -280,6 +315,31 @@ class Urdf4StandUpStateMachineTests(unittest.TestCase):
             targets = ctrl.propose(observed, latest)
             self.assertEqual(set(targets), set(MOTOR_IDS))
             ctrl.confirm()
+
+    def test_sustained_inference_delay_holds_target_without_disarming(self):
+        with self._run_with_stubs():
+            profile = self._build_profile()
+            ctrl = PolicyControl(profile, MotionInputs(), _StubPolicy(self.contract))
+            self.addCleanup(ctrl.close)
+            observed, latest = _make_feedback(profile.stand_motor_target)
+            ctrl.prime(observed, latest)
+            ctrl.phase = PHASE_POLICY
+            ctrl.previous = profile.stand_motor_target.copy()
+            ctrl._inference_started = True
+            ctrl._handoff_frame_sent = True
+            delayed = Future()
+            ctrl._inference_future = delayed
+            last_confirmed = dict(zip(profile.motor_ids, map(float, ctrl.previous)))
+            # Even beyond _MAX_INFERENCE_HOLD_STEPS (3), hold the last confirmed target without disarming.
+            for _ in range(5):
+                self.assertEqual(ctrl.propose(observed, latest), last_confirmed)
+                ctrl.confirm()
+            self.assertEqual(ctrl._inference_hold_steps, 5)
+            # Once inference completes, control resumes cleanly and resets the hold counter.
+            delayed.set_result(np.full(12, 0.05, dtype=np.float32))
+            ctrl.propose(observed, latest)
+            ctrl.confirm()
+            self.assertEqual(ctrl._inference_hold_steps, 0)
 
     def test_invalid_stand_up_and_timeout_config_rejected(self):
         with self.assertRaisesRegex(ValueError, "command_timeout_action"):

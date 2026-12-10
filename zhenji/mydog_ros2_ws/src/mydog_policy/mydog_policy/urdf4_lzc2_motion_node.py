@@ -119,6 +119,7 @@ def main():
                 torch.set_num_threads(1)
                 policy = OnnxPolicy(models / 'student.onnx', contract_path)
                 controller = PolicyControl(profile, inputs, policy)
+                resources.callback(controller.close)
                 imu = ImuReader(options['imu_device'])
                 resources.callback(imu.close)
                 stand_hint = (

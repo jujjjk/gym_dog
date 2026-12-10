@@ -2,6 +2,7 @@
 """用实时反馈生成电机位置帧，按双板确认推进控制历史。"""
 
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from threading import Lock
 from time import monotonic_ns
 
@@ -22,6 +23,8 @@ _CALF_INDICES = (2, 5, 8, 11)
 _PREP_FIRST_INDICES = _HIP_INDICES + _THIGH_INDICES
 _LEG_INDICES = (1, 2, 4, 5, 7, 8, 10, 11)
 _SMOOTHERSTEP_MAX_DERIV = 1.875
+_HANDOFF_GAIN_STEPS = 15
+_MAX_INFERENCE_HOLD_STEPS = 3
 
 
 def _smootherstep(progress):
@@ -167,6 +170,18 @@ class PolicyControl:
         self.pending_estimate = None
         self.previous_action = np.zeros(12, dtype=np.float32)
         self.warmed = False
+        self._inference_pool = (
+            ThreadPoolExecutor(max_workers=1, thread_name_prefix='urdf4-policy')
+            if profile.stand_up_enabled else None
+        )
+        self._inference_future = None
+        self._ready_action = None
+        self._inference_started = False
+        self._handoff_frame_sent = False
+        self._inference_hold_steps = 0
+        self._gain_steps = 0
+        self._pending_action_ready = False
+        self._pending_future_used = False
         self.phase = PHASE_STAND_PREP if profile.stand_up_enabled else PHASE_POLICY
         self.runtime = None
         self.prep_start = None
@@ -182,10 +197,18 @@ class PolicyControl:
         self._pending_phase = None
 
     def current_gains(self, default_kp, default_kd):
-        """起立与站稳保姿阶段使用独立 stand_kp/kd 提供充足支撑力，切入 ONNX 后恢复策略增益。"""
+        """首拍保留起立增益，按已确认的策略目标逐步切回常规增益。"""
         if self.phase != PHASE_POLICY:
             return self.profile.stand_kp, self.profile.stand_kd
-        return default_kp, default_kd
+        if self._inference_pool is None or self._gain_steps >= _HANDOFF_GAIN_STEPS:
+            return default_kp, default_kd
+        fraction = (self._gain_steps + int(self._pending_action_ready)) / _HANDOFF_GAIN_STEPS
+        kp, kd = self.profile.stand_kp, self.profile.stand_kd
+        return kp + fraction * (default_kp - kp), kd + fraction * (default_kd - kd)
+
+    def close(self):
+        if self._inference_pool is not None:
+            self._inference_pool.shutdown(wait=True, cancel_futures=True)
 
     def _read_command(self):
         profile = self.profile
@@ -218,8 +241,9 @@ class PolicyControl:
         if self.estimator is not None:
             tau_policy = profile.motor_torques(latest) * profile.sign
             if reset_estimator:
-                raw_sensors = self.estimator.reset(q_policy, dq_policy, tau_policy, imu_rotation, gyro)
-                pending_estimate = None
+                raw_sensors, pending_estimate = self.estimator.preview_reset(
+                    q_policy, dq_policy, tau_policy, imu_rotation, gyro
+                )
             else:
                 raw_sensors, pending_estimate = self.estimator.preview(
                     q_policy, dq_policy, tau_policy, imu_rotation, gyro, dt=float(self.motion.dt)
@@ -246,9 +270,17 @@ class PolicyControl:
         zero_cmd = np.zeros(3, dtype=np.float32)
         zero_action = np.zeros(12, dtype=np.float32)
         warmup = TransitionRuntime(self.policy.contract, sensors, rough=self.profile.rough)
+        public = warmup.observe(sensors, zero_cmd, zero_action)
         for _ in range(20):
-            self.policy.infer(warmup.observe(sensors, zero_cmd, zero_action))
+            self.policy.infer(public)
+        if self._inference_pool is not None:
+            self.runtime = TransitionRuntime(self.policy.contract, sensors, rough=self.profile.rough)
         self.warmed = True
+
+    def _infer(self, sensors, cmd, previous_action, reset_pose):
+        if reset_pose:
+            self.runtime.reset_start_pose(sensors)
+        return self.policy.infer(self.runtime.observe(sensors, cmd, previous_action))
 
     def _plan_stand_prep(self, start_motor_q):
         profile = self.profile
@@ -306,7 +338,7 @@ class PolicyControl:
         if self.profile.stand_up_enabled:
             _, _, _, _, actual = self._read_imu_and_motors(observed, latest)
             if not self.warmed:
-                # Warm up ONNX before ARM so the later STAND_HOLD -> POLICY handoff has zero first-frame spike.
+                # Initialise the observation runtime and warm ONNX on the worker before ARM.
                 warmup_sensors = TransitionSensors(
                     np.zeros(2, dtype=np.float32),
                     np.array([0., 0., 0., 1.], dtype=np.float32),
@@ -319,7 +351,7 @@ class PolicyControl:
                     np.zeros((4, 2), dtype=np.float32),
                     np.full(4, 30., dtype=np.float32),
                 )
-                self._warmup_policy(warmup_sensors)
+                self._inference_pool.submit(self._warmup_policy, warmup_sensors).result()
             self.prep_start = actual.copy()
             self._plan_stand_prep(self.prep_start)
             self.rise_start = self.profile.pre_stand_motor_target.copy()
@@ -329,7 +361,6 @@ class PolicyControl:
             self.rise_step = 0
             self.hold_steps = 0
             self._hold_announced = False
-            self.runtime = None
             self.previous = actual.copy()
             self.previous_action = np.zeros(12, dtype=np.float32)
             self.motion.joint_target = (actual - self.profile.zero) * self.profile.sign
@@ -339,12 +370,14 @@ class PolicyControl:
             self._pending_phase = None
             return
 
-        cmd, sensors, actual, _ = self._read(observed, latest, reset_estimator=True)
+        cmd, sensors, actual, estimate = self._read(observed, latest, reset_estimator=True)
         if np.any(cmd) or np.any(np.abs(sensors.q-self.motion.default) > self.profile.start_tolerance_rad):
             raise InputUnavailable('Policy startup requires zero velocity command and calibrated starting posture')
         self._warmup_policy(sensors)
         self.phase = PHASE_POLICY
         self.runtime = TransitionRuntime(self.policy.contract, sensors, rough=self.profile.rough)
+        if estimate is not None:
+            self.estimator.commit(estimate)
         self.motion.joint_target = (actual-self.profile.zero)*self.profile.sign
         self.motion.joint_rate = np.zeros(12, dtype=np.float32)
         self.previous = actual
@@ -352,8 +385,6 @@ class PolicyControl:
         self._pending_phase = None
 
     def propose(self, observed, latest):
-        from .urdf4_lzc2_runtime import TransitionRuntime
-
         if self.phase == PHASE_STAND_PREP:
             _, _, _, _, actual = self._read_imu_and_motors(observed, latest)
             next_step = self.prep_step + 1
@@ -404,7 +435,7 @@ class PolicyControl:
                 and bool(np.all(np.abs(dq_policy) <= self.profile.stand_settle_speed))
             )
             next_hold = self.hold_steps + 1 if settled else 0
-            hold_done = next_hold >= self.hold_required_steps
+            hold_done = settled and next_hold >= self.hold_required_steps
             trigger = self.profile.stand_auto_start_policy or self.inputs.policy_start_requested()
             if hold_done and not trigger and not self._hold_announced:
                 print('URDF4 STAND_HOLD settled; publish ~/start_policy to enter ONNX policy.', flush=True)
@@ -415,21 +446,40 @@ class PolicyControl:
             self.pending_estimate = None
             return targets
 
-        reset_now = self.runtime is None
-        cmd, sensors, actual, pending_estimate = self._read(observed, latest, reset_estimator=reset_now)
-        if reset_now:
-            self.runtime = TransitionRuntime(self.policy.contract, sensors, rough=self.profile.rough)
-            self.motion.joint_target = (actual - self.profile.zero) * self.profile.sign
-            self.motion.joint_rate = np.zeros(12, dtype=np.float32)
-            self.previous_action = np.zeros(12, dtype=np.float32)
-        raw = self.policy.infer(self.runtime.observe(sensors, cmd, self.previous_action))
+        if self._inference_pool is None:
+            cmd, sensors, actual, self.pending_estimate = self._read(observed, latest)
+            return self._propose_action(actual, self._infer(sensors, cmd, self.previous_action, False))
+
+        # The controller never waits for PyTorch/ONNX inside the SPI submit window.
+        # Use fresh motor feedback to guard every candidate, including a hold frame.
+        self._read_command()
+        _, _, _, _, actual = self._read_imu_and_motors(observed, latest)
+        future = self._inference_future
+        self._pending_future_used = self._handoff_frame_sent and future is not None and future.done()
+        raw = None
+        if self._handoff_frame_sent:
+            raw = future.result() if self._pending_future_used else self._ready_action
+        self._pending_action_ready = raw is not None
+        if self._pending_action_ready:
+            return self._propose_action(actual, raw)
+        if self._inference_hold_steps >= _MAX_INFERENCE_HOLD_STEPS:
+            if (self._inference_hold_steps == _MAX_INFERENCE_HOLD_STEPS
+                    or self._inference_hold_steps % 25 == 0):
+                print(
+                    f'[WARN] Policy inference delayed ({self._inference_hold_steps} ticks); '
+                    'holding last confirmed motor target (keeping motors enabled).',
+                    flush=True,
+                )
+        bounded, targets = self.profile.targets(actual, self.previous, self.previous, bound_rate=False)
+        self.pending = self.motion.joint_target, np.zeros_like(self.motion.joint_rate), self.previous_action, bounded
+        return targets
+
+    def _propose_action(self, actual, raw):
         q, rate = self.motion.preview_target(raw)
         desired = self.profile.zero+self.profile.sign*q
         bounded, targets = self.profile.targets(actual, self.previous, desired, bound_rate=False)
         clipped = np.clip(raw, -self.motion.action_limit, self.motion.action_limit)
         self.pending = q, rate, clipped, bounded
-        self.pending_estimate = pending_estimate
-        self._pending_phase = None
         return targets
 
     def confirm(self):
@@ -450,7 +500,6 @@ class PolicyControl:
             elif previous_phase == PHASE_STAND_RISE and next_phase == PHASE_STAND_HOLD:
                 print('URDF4 STAND_RISE complete -> entering STAND_HOLD.', flush=True)
             elif previous_phase == PHASE_STAND_HOLD and next_phase == PHASE_POLICY:
-                self.runtime = None
                 self.previous_action = np.zeros(12, dtype=np.float32)
                 self.motion.joint_target = (bounded - self.profile.zero) * self.profile.sign
                 self.motion.joint_rate = np.zeros(12, dtype=np.float32)
@@ -461,3 +510,36 @@ class PolicyControl:
         if self.estimator is not None and self.pending_estimate is not None:
             self.estimator.commit(self.pending_estimate)
             self.pending_estimate = None
+        if self._inference_pool is not None:
+            if self._pending_action_ready:
+                self._ready_action = None
+                if self._pending_future_used:
+                    self._inference_future = None
+                self._inference_hold_steps = 0
+                self._gain_steps = min(self._gain_steps + 1, _HANDOFF_GAIN_STEPS)
+            elif self._handoff_frame_sent:
+                self._inference_hold_steps += 1
+            self._handoff_frame_sent = True
+            self._pending_action_ready = False
+            self._pending_future_used = False
+
+    def needs_confirmed_observation(self):
+        return self._inference_pool is not None and self.phase == PHASE_POLICY
+
+    def observe_confirmed(self, observed, latest):
+        """Feed the worker from the sample collected after successful dual-board CAN TX."""
+        reset = not self._inference_started
+        cmd, sensors, _, estimate = self._read(observed, latest, reset_estimator=reset)
+        if estimate is not None:
+            self.estimator.commit(estimate)
+        future = self._inference_future
+        if future is not None:
+            if not future.done():
+                return
+            # A result can finish between propose and confirm. Save it for the next
+            # frame and start computing from the newest confirmed observation now.
+            self._ready_action = future.result()
+        self._inference_future = self._inference_pool.submit(
+            self._infer, sensors, cmd, self.previous_action, reset
+        )
+        self._inference_started = True

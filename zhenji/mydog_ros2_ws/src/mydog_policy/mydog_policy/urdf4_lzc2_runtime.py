@@ -88,9 +88,13 @@ class TransitionRuntime(TransitionFormulas):
             rough_mask=torch.tensor([rough]), rough_cfg=SimpleNamespace(**contract["rough_ground"]),
         )
         self._init_transition_control()
+        self.reset_start_pose(sensors)
+
+    def reset_start_pose(self, sensors):
+        """将尚未开始推理的运行时锚定到首次真实观测。"""
         self._read_state(sensors)
         xy, yaw, _ = self._localized_pose()
-        self.path.reset_ids(torch.arange(1), xy, yaw)
+        self.path.reset_ids(torch.arange(1, device=self.device), xy, yaw)
 
     def _reference_touchdown_phases(self):
         return self.reference_touchdowns

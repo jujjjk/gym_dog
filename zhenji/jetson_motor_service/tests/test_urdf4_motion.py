@@ -198,7 +198,7 @@ def test_absolute_fifty_hz_and_history_only_after_fresh_motor_confirmation(rig, 
     result = run(controller, stop_requested=lambda: controller.commits == 5)
     assert controller.primes == 3 and result['confirmed_cycles'] == result['last_confirmed_seq'] == 5
     assert result['last_confirmed_tx_masks_by_board'] == {'0xA1': 63, '0xB1': 63}
-    assert result['min_host_commit_ack_margin_us'] == 10_500
+    assert result['min_host_commit_ack_margin_us'] == 14_000
     assert result['stopped_feedback_confirmed'] and not result['uncertain']
     assert coordinator.torque_limit_nm == 14 and coordinator.gains == (40, 1)
     assert capsys.readouterr().out.count('LZC2 ARMED:') == 1
@@ -207,7 +207,7 @@ def test_absolute_fifty_hz_and_history_only_after_fresh_motor_confirmation(rig, 
         if call == 'controller_confirm':
             assert coordinator.calls[index - 3:index] == ['submit', 'dual_confirm', 'sample']
     submits, deadlines = zip(*coordinator.submit_times)
-    assert [end - start for start, end in zip(submits, deadlines)] == [18_000] + [11_500] * 4
+    assert [end - start for start, end in zip(submits, deadlines)] == [18_000] + [15_000] * 4
     assert [b - a for a, b in zip(deadlines, deadlines[1:])] == [20_000] * 4
     assert coordinator.calls[-3:] == ['stop', (Op.STATUS, 0xa1), (Op.STATUS, 0xb1)]
 
@@ -343,22 +343,32 @@ def test_keyboard_interrupt_after_arm_gets_explicit_stop(rig, monkeypatch):
 
 def test_skips_one_late_cycle_and_recovers_with_history_intact(rig, monkeypatch):
     controller, coordinator = rig
-    # Proposal 1 (cycle 1) succeeds; proposal 2 (cycle 2) misses the 3.5 ms
+    # Proposal 1 (cycle 1) succeeds; proposal 2 (cycle 2) misses the submit
     # submit reserve and is skipped; proposal 3 (cycle 3) recovers; proposal 4
     # (cycle 4) misses once more and recovers on cycle 5, proving the consecutive
     # counter resets after recovery.
-    latencies = {2: 8_000, 4: 8_000}
+    latencies = {2: 10_000, 4: 10_000}
     original_propose = controller.propose
+    worker_samples = []
 
     def timed_propose(observed, latest):
         controller.compute_us = latencies.get(controller.proposals + 1, 0)
         return original_propose(observed, latest)
 
+    def observe_confirmed(observed, latest):
+        assert observed['sample_time'] == controller.clock.now()
+        assert controller.commits == coordinator.confirmed_seq
+        assert all(state['action_seq'] == controller.commits for state in latest.values())
+        worker_samples.append(controller.commits)
+
     monkeypatch.setattr(controller, 'propose', timed_propose)
+    monkeypatch.setattr(controller, 'needs_confirmed_observation', lambda: True, raising=False)
+    monkeypatch.setattr(controller, 'observe_confirmed', observe_confirmed, raising=False)
     result = run(controller, stop_requested=lambda: controller.commits == 3)
     assert result['confirmed_cycles'] == result['last_confirmed_seq'] == 3
     assert result['skipped_cycles'] == 2 and result['max_consecutive_skipped_cycles'] == 1
     assert coordinator.submitted_cycles == [1, 3, 5]
+    assert worker_samples == [1, 2, 3]
     assert controller.proposals == 5 and controller.commits == 3
     assert result['stopped_feedback_confirmed'] and not result['uncertain']
     assert 'protect' not in coordinator.calls
@@ -371,7 +381,7 @@ def test_second_consecutive_missed_cycle_triggers_fault_hold(rig, monkeypatch):
 
     def timed_propose(observed, latest):
         # Cycle 1 succeeds; cycles 2..3 both exceed the submit reserve (2 consecutive misses).
-        controller.compute_us = 0 if controller.proposals == 0 else 8_000
+        controller.compute_us = 0 if controller.proposals == 0 else 10_000
         return original_propose(observed, latest)
 
     monkeypatch.setattr(controller, 'propose', timed_propose)
