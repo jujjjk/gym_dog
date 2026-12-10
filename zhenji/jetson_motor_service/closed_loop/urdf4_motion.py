@@ -17,7 +17,7 @@ MOTORS = tuple(motor for ids in IDS.values() for motor in ids)
 # If remaining budget falls below this after cycle 1, skip the cycle cleanly
 # (keeping the boards in CL_HOLD with the previous target) instead of sending a
 # late/partial PREPARE that would latch CL_DEADLINE.
-SUBMIT_RESERVE_US = 3_500
+SUBMIT_RESERVE_US = 4_500
 SYNC_KEEPALIVE_US = 50_000
 SAMPLE_KEEPALIVE_US = 15_000
 

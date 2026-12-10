@@ -25,7 +25,8 @@ class LiveCoordinator:
         self.unwrap={b:Unwrap32() for b in IDS};self.boot={};self.clocks={}
         self.statuses={};self.diags={};self.latest={};self.rpc_seq=1000000;self.action_seq=0
         self.pending=None;self.fault=None;self.uncertain=False;self.masks={b:0 for b in IDS}
-        self.histories=Observations([str(i) for ids in IDS.values() for i in ids],max_gap_ns=40_000_000)
+        self.histories=Observations([str(i) for ids in IDS.values() for i in ids],
+                                    max_age_ns=120_000_000,max_gap_ns=90_000_000)
         self.histories.reset(self.session);self.last_counts={};self.last_stamps_ns={};self.metrics=[]
         self.board_epochs={};self.confirmed_seq=0
         self.last_cycle=0  # last cycle whose PREPARE both boards accepted
@@ -116,7 +117,7 @@ class LiveCoordinator:
             stamp=self.to_host(b,s['stamp_us'])
             if 0<stamp-now<=error:stamp=now
             s['host_stamp_us']=stamp
-            if not s['valid'] or s['fault'] or not 0<=now-stamp<=60000:
+            if not s['valid'] or s['fault'] or not 0<=now-stamp<=100000:
                 raise RuntimeError(f'motor {motor:x}: invalid/stale feedback')
             if not all(math.isfinite(s[k]) for k in ('q','dq','torque')):raise RuntimeError('nonfinite feedback')
             if s['count']!=self.last_counts.get(motor):
