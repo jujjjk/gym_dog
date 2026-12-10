@@ -18,7 +18,7 @@ MOTORS = tuple(motor for ids in IDS.values() for motor in ids)
 # (keeping the boards in CL_HOLD with the previous target) instead of sending a
 # late/partial PREPARE that would latch CL_DEADLINE.
 SUBMIT_RESERVE_US = 4_500
-SYNC_KEEPALIVE_US = 50_000
+SYNC_KEEPALIVE_US = 80_000
 SAMPLE_KEEPALIVE_US = 15_000
 
 
