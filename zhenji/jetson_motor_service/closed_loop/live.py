@@ -10,10 +10,10 @@ from .observation import Observations
 
 def now_us():return time.monotonic_ns()/1000
 
-# Matches existing firmware watchdog_us = 2*20 ms + 5 ms = 45 ms (closed_loop.c):
-# host may skip at most 1 tick (boards hold the last target in CL_HOLD) and must
-# dispatch on the next tick (+40 ms < 45 ms); a second consecutive miss faults.
-MAX_SKIPPED_CYCLES=1
+# Matches updated firmware watchdog_us = 4*20 ms + 25 ms = 105 ms (closed_loop.c):
+# host may skip up to 3 consecutive ticks (boards hold the last target in CL_HOLD)
+# and recover cleanly on the next tick (+80 ms < 105 ms).
+MAX_SKIPPED_CYCLES=3
 
 def unwrap_near(tick,reference):
     return reference+((tick-int(reference)+2**31)%2**32-2**31)

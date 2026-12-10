@@ -114,7 +114,7 @@ def test_rejected_prepare(library,fault):
 @pytest.mark.parametrize('case',['stale','offline','bus_off','clock_lost'])
 def test_independent_health_guard(library,case):
     b=opened(library);staged(b)
-    kwargs={'ages':(70000,)*6} if case=='stale' else {'mask':31} if case=='offline' else {'bus_off':1} if case=='bus_off' else {'locked':False}
+    kwargs={'ages':(160000,)*6} if case=='stale' else {'mask':31} if case=='offline' else {'bus_off':1} if case=='bus_off' else {'locked':False}
     b.health(20000,**kwargs)
     assert b.tick(20000)['state']==State.FAULT and not b.queued
 
@@ -134,16 +134,13 @@ def test_late_tick_never_catches_up(library):
 
 def test_nops_do_not_feed_watchdog(library):
     b=opened(library);staged(b);b.tick(20000)
-    for now in (30000,40000,50000):
+    for now in (40000,60000,80000,100000):
         b.health(now);b.rpc(Frame(Op.STATUS,0xa1,1),now);b.tick(now)
-    b.health(60000)
-    s=b.tick(60000)
-    assert s['state']==State.HOLD and s['missed']==2 and len(b.queued)==6
-    for now in (64000,64999):
+    for now in (120000,124999):
         b.health(now);b.rpc(Frame(Op.STATUS,0xa1,1),now)
         assert b.tick(now)['state']==State.HOLD and len(b.queued)==6
-    b.health(65000)
-    assert b.tick(65000)['fault']==9 and len(b.queued)==6
+    b.health(125000)
+    assert b.tick(125000)['fault']==9 and len(b.queued)==6
 
 
 def test_expired_uncommitted_and_no_automatic_recovery(library):

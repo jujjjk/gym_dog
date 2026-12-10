@@ -211,17 +211,17 @@ def test_submit_recovers_after_one_skipped_cycle_without_rephase():
         assert phases and phases[-1].apply_us==180017
 
 
-def test_submit_rejects_second_skipped_cycle_gap():
+def test_submit_rejects_fourth_skipped_cycle_gap():
     c,t=coordinator_fixture();targets={i:0. for i in MOTORS}
     c.submit(targets,cycle=1,apply_us=120000,deadline_us=119000)
     t.time=120020;c.confirm()
-    t.time=168000
-    with pytest.raises(RuntimeError,match='exceeds 1 skipped ticks'):
-        c.submit(targets,cycle=4,apply_us=180000,deadline_us=179000)
+    t.time=208000
+    with pytest.raises(RuntimeError,match='exceeds 3 skipped ticks'):
+        c.submit(targets,cycle=6,apply_us=220000,deadline_us=219000)
     assert c.fault is not None
 
 
-def test_live_firmware_holds_one_missed_tick_recovers_and_faults_on_second(library):
+def test_live_firmware_holds_three_missed_ticks_recovers_and_faults_at_watchdog(library):
     from closed_loop.native import NativeBoard
     from closed_loop.live_protocol import live_prepare, decode_status, frame
     b=NativeBoard(library,0xa1,123)
@@ -235,20 +235,21 @@ def test_live_firmware_holds_one_missed_tick_recovers_and_faults_on_second(libra
     assert b.receive(frame(Op.COMMIT,0xa1,session=1,seq=1,cycle=1,apply_us=20000,deadline_us=19000,digest=f.digest).pack(),1000)==0
     b.health(20000);b.lib.cl_tick(b.context,20000,b._callback,None)
     assert decode_status(b.snapshot(20000))['state']==State.ACTIVE
-    # Miss 1 tick (cycle 2 at 40 ms): stays in HOLD.
-    b.health(40000);b.lib.cl_tick(b.context,40000,b._callback,None)
-    s=decode_status(b.snapshot(40000))
-    assert s['state']==State.HOLD and s['fault']==0
-    # Recover on cycle 3 (60 ms = 40 ms after cycle 1 dispatch < 45 ms watchdog).
-    for f in live_prepare(0xa1,1,2,3,60000,59000,p):assert b.receive(f.pack(),50000)==0
-    assert b.receive(frame(Op.COMMIT,0xa1,session=1,seq=2,cycle=3,apply_us=60000,deadline_us=59000,digest=f.digest).pack(),50000)==0
-    b.health(60000);b.lib.cl_tick(b.context,60000,b._callback,None)
-    s=decode_status(b.snapshot(60000))
-    assert s['state']==State.ACTIVE and s['dispatched']==2 and s['missed']==1
-    # Now miss 2 ticks (at 105 ms, 45 ms after 60 ms dispatch): watchdog latches FAULT (9).
-    for tick in (80000,100000):
+    # Miss 3 consecutive ticks (cycles 2, 3, 4 at 40, 60, 80 ms): stays in HOLD.
+    for tick in (40000,60000,80000):
+        b.health(tick);b.lib.cl_tick(b.context,tick,b._callback,None)
+        s=decode_status(b.snapshot(tick))
+        assert s['state']==State.HOLD and s['fault']==0
+    # Recover on cycle 5 (100 ms = 80 ms after cycle 1 dispatch < 105 ms watchdog).
+    for f in live_prepare(0xa1,1,2,5,100000,99000,p):assert b.receive(f.pack(),90000)==0
+    assert b.receive(frame(Op.COMMIT,0xa1,session=1,seq=2,cycle=5,apply_us=100000,deadline_us=99000,digest=f.digest).pack(),90000)==0
+    b.health(100000);b.lib.cl_tick(b.context,100000,b._callback,None)
+    s=decode_status(b.snapshot(100000))
+    assert s['state']==State.ACTIVE and s['dispatched']==2 and s['missed']==3
+    # Now miss past 105 ms watchdog (at 205 ms after 100 ms dispatch): watchdog latches FAULT (9).
+    for tick in (120000,140000,160000,180000,200000):
         b.health(tick);b.lib.cl_tick(b.context,tick,b._callback,None)
         assert decode_status(b.snapshot(tick))['state']==State.HOLD
-    b.health(105000);b.lib.cl_tick(b.context,105000,b._callback,None)
-    s=decode_status(b.snapshot(105000))
+    b.health(205000);b.lib.cl_tick(b.context,205000,b._callback,None)
+    s=decode_status(b.snapshot(205000))
     assert s['state']==State.FAULT and s['fault']==9

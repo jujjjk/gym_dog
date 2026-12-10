@@ -375,12 +375,12 @@ def test_skips_one_late_cycle_and_recovers_with_history_intact(rig, monkeypatch)
     assert coordinator.sync_count >= 1
 
 
-def test_second_consecutive_missed_cycle_triggers_fault_hold(rig, monkeypatch):
+def test_fourth_consecutive_missed_cycle_triggers_fault_hold(rig, monkeypatch):
     controller, coordinator = rig
     original_propose = controller.propose
 
     def timed_propose(observed, latest):
-        # Cycle 1 succeeds; cycles 2..3 both exceed the submit reserve (2 consecutive misses).
+        # Cycle 1 succeeds; cycles 2..5 exceed the submit reserve (4 consecutive misses > 3).
         controller.compute_us = 0 if controller.proposals == 0 else 10_000
         return original_propose(observed, latest)
 
@@ -390,7 +390,7 @@ def test_second_consecutive_missed_cycle_triggers_fault_hold(rig, monkeypatch):
     assert coordinator.submitted_cycles == [1]
     assert controller.commits == 1
     assert error.value.evidence['confirmed_cycles'] == 1
-    assert error.value.evidence['skipped_cycles'] == 1
-    assert error.value.evidence['max_consecutive_skipped_cycles'] == 1
+    assert error.value.evidence['skipped_cycles'] == 3
+    assert error.value.evidence['max_consecutive_skipped_cycles'] == 3
     assert error.value.evidence['protection'] == 'hold_attempted_unconfirmed'
     assert coordinator.calls[-1] == 'protect'
