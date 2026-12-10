@@ -12,27 +12,27 @@ from .urdf4_lzc2_estimator import DEFAULT_ONBOARD_ESTIMATOR_CONFIG, OnboardState
 
 MOTOR_IDS = tuple(motor for ids in IDS.values() for motor in ids)
 DEFAULT_TORQUE_FAULT_MARGIN_NM = 1.5
-# 基于 urdf4_rs01.urdf 实机验证的大臂背展蓄力预备姿（URDF 策略坐标）：
-# 先将大臂向后背方向展开 ±0.60 rad（膝盖抬高至 +0.036 m 离地），再将小腿自由下摆至 ±1.00 rad
-# 使四足垂直落地（z = -0.15 m，小腿力矩接近 0 N·m），随后垂直蹬起至名义站姿，实机峰值力矩仅 8.0~9.7 N·m。
+# 基于 urdf4_rs01.urdf 零水平滑移垂直起立预备姿（URDF 策略坐标）：
+# 先将大臂小幅背展 ±0.25 rad（膝盖离地抬升 4.3 cm），再将小腿下摆至 ±0.55 rad 使足端落于
+# foot_dx = -0.045 m（与名义站姿 -0.041 m 仅差 4 mm），蹬起过程纯垂直上升，不前栽、不后蹬带飞。
 URDF4_PRE_STAND_POSE_RAD = (
-    0.0, 0.60, 1.00,    # FL
-    0.0, -0.60, -1.00,  # FR
-    0.0, 0.60, 1.00,    # RL
-    0.0, -0.60, -1.00,  # RR
+    0.0, 0.25, 0.55,    # FL
+    0.0, -0.25, -0.55,  # FR
+    0.0, 0.25, 0.55,    # RL
+    0.0, -0.25, -0.55,  # RR
 )
 # 任意姿态收腿蓄力 (STAND_PREP) -> 垂直蹬起至名义站立目标 (STAND_RISE) -> 站稳保姿 (STAND_HOLD) -> 热切 ONNX。
 DEFAULT_STAND_UP_CONFIG = {
     "enabled": False,
     "pre_stand_pose_rad": list(URDF4_PRE_STAND_POSE_RAD),
-    "prep_duration_s": 1.8,       # 任意姿态背展蓄力并落足的最短时长
-    "rise_duration_s": 2.0,       # 从预备姿垂直蹬起到站立目标的最短时长
+    "prep_duration_s": 1.6,       # 任意姿态背展蓄力并落足的最短时长
+    "rise_duration_s": 2.8,       # 从预备姿垂直蹬起到站立目标的最短时长
     "hip_first_fraction": 0.40,   # STAND_PREP 前 40% 先收髋并抬大臂向后背展，后 60% 小腿下摆落足
     "hold_s": 0.5,                # 站稳判据连续满足的时间
     "settle_joint_speed_rad_s": 0.3,
     "use_nominal_stand_target": True,  # True: 目标为 default + scale*stand_action（含重力补偿，支撑更足且切 ONNX 零跳变）
-    "kp": None,                   # 起立/保姿阶段可选独立 Kp（实机验证 80.0）；null 则沿用顶层 kp
-    "kd": None,                   # 起立/保姿阶段可选独立 Kd（实机验证 2.0）；null 则沿用顶层 kd
+    "kp": None,                   # 起立/保姿阶段可选独立 Kp（推荐 55.0）；null 则沿用顶层 kp
+    "kd": None,                   # 起立/保姿阶段可选独立 Kd（推荐 2.8，高阻尼防弹跳带飞）；null 则沿用顶层 kd
     "auto_start_policy": False,   # False: 站稳后等待 ~/start_policy 再切 ONNX
 }
 COMMAND_TIMEOUT_ACTIONS = ("zero", "fault")
