@@ -17,7 +17,7 @@ MOTORS = tuple(motor for ids in IDS.values() for motor in ids)
 # If remaining budget falls below this after cycle 1, skip the cycle cleanly
 # (keeping the boards in CL_HOLD with the previous target) instead of sending a
 # late/partial PREPARE that would latch CL_DEADLINE.
-SUBMIT_RESERVE_US = 4_500
+SUBMIT_RESERVE_US = 2_500
 SYNC_KEEPALIVE_US = 50_000
 SAMPLE_KEEPALIVE_US = 15_000
 
@@ -187,7 +187,7 @@ def run_motion(*, speed_hz, gap_us, torque_limit_nm, kp, kd, motor_ids, imu, con
                     cycle += 1
                     continue
                 coordinator.refresh_clocks()
-                if cycle == 1 or consecutive_skipped > 0:
+                if cycle == 1:
                     coordinator.sample()
                     last_sample_us = now_us()
                 if cycle > 4 and any(coordinator.latest[motor]['mode'] != 2 for motor in selected):
