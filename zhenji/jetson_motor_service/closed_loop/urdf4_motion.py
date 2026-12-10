@@ -17,7 +17,7 @@ MOTORS = tuple(motor for ids in IDS.values() for motor in ids)
 # If remaining budget falls below this after cycle 1, skip the cycle cleanly
 # (keeping the boards in CL_HOLD with the previous target) instead of sending a
 # late/partial PREPARE that would latch CL_DEADLINE.
-SUBMIT_RESERVE_US = 2_500
+SUBMIT_RESERVE_US = 4_500
 SYNC_KEEPALIVE_US = 50_000
 SAMPLE_KEEPALIVE_US = 15_000
 
@@ -180,8 +180,8 @@ def run_motion(*, speed_hz, gap_us, torque_limit_nm, kp, kd, motor_ids, imu, con
             consecutive_skipped = 0
             while True:
                 apply_us = first_us + (cycle - 1) * PERIOD_US
-                deadline_us = apply_us - 1_000
-                _wait_until(apply_us - (18_000 if cycle == 1 else 15_000), stop_requested)
+                deadline_us = apply_us - 300
+                _wait_until(apply_us - (18_000 if cycle == 1 else 16_000), stop_requested)
                 if now_us() >= deadline_us - SUBMIT_RESERVE_US:
                     _skip_cycle('Control cycle missed prepare budget; no catch-up')
                     cycle += 1
