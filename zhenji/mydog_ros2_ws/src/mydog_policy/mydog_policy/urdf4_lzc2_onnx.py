@@ -23,6 +23,8 @@ class OnnxPolicy:
     """保持与独立 URDF4 控制器约定的策略顺序及浮点动作。"""
 
     def __init__(self, model_path, contract_path):
+        self.model_path = str(Path(model_path))
+        self.contract_path = str(Path(contract_path))
         self.contract = json.loads(Path(contract_path).read_text(encoding="utf-8"))
         c = self.contract
         if (c["schema"] != SCHEMA or c["public_size"] != 1029 or c["frame_size"] != 51

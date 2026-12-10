@@ -3,6 +3,7 @@
 
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
+import multiprocessing as mp
 from threading import Lock
 from time import monotonic_ns
 
@@ -25,6 +26,136 @@ _LEG_INDICES = (1, 2, 4, 5, 7, 8, 10, 11)
 _SMOOTHERSTEP_MAX_DERIV = 1.875
 _HANDOFF_GAIN_STEPS = 15
 _MAX_INFERENCE_HOLD_STEPS = 3
+
+
+def _policy_worker_main(conn, model_path, contract_path, rough):
+    """Run TransitionRuntime + OnnxPolicy in an isolated OS process (zero GIL contention with SPI)."""
+    try:
+        import torch
+        from .urdf4_lzc2_onnx import OnnxPolicy
+        from .urdf4_lzc2_runtime import TransitionRuntime, TransitionSensors
+
+        torch.set_num_threads(1)
+        policy = OnnxPolicy(model_path, contract_path)
+        runtime = None
+        conn.send(('ready', None))
+        while True:
+            msg = conn.recv()
+            kind = msg[0]
+            if kind == 'close':
+                break
+            if kind == 'warmup':
+                sensors = TransitionSensors(*msg[1])
+                zero_cmd = np.zeros(3, dtype=np.float32)
+                zero_action = np.zeros(12, dtype=np.float32)
+                warmup = TransitionRuntime(policy.contract, sensors, rough=rough)
+                public = warmup.observe(sensors, zero_cmd, zero_action)
+                for _ in range(20):
+                    policy.infer(public)
+                runtime = TransitionRuntime(policy.contract, sensors, rough=rough)
+                conn.send(('ok', None))
+            elif kind == 'infer':
+                sensors_tuple, cmd, prev_action, reset_pose = msg[1:]
+                sensors = TransitionSensors(*sensors_tuple)
+                if reset_pose:
+                    runtime.reset_start_pose(sensors)
+                action = policy.infer(runtime.observe(sensors, cmd, prev_action))
+                conn.send(('ok', np.asarray(action, dtype=np.float32)))
+    except BaseException as exc:
+        try:
+            conn.send(('error', f'{type(exc).__name__}: {exc}'))
+        except Exception:
+            pass
+    finally:
+        conn.close()
+
+
+class _ProcessFuture:
+    """Non-blocking Future-compatible handle backed by a multiprocessing Pipe."""
+
+    def __init__(self, conn):
+        self._conn = conn
+        self._done = False
+        self._value = None
+        self._error = None
+
+    def _poll_once(self):
+        if self._done:
+            return True
+        if not self._conn.poll(0):
+            return False
+        status, payload = self._conn.recv()
+        self._done = True
+        if status == 'error':
+            self._error = RuntimeError(f'Policy worker failed: {payload}')
+        else:
+            self._value = payload
+        return True
+
+    def done(self):
+        return self._poll_once()
+
+    def result(self, timeout=None):
+        if not self._done:
+            if timeout is not None and not self._conn.poll(timeout):
+                raise TimeoutError('Policy worker timed out')
+            status, payload = self._conn.recv()
+            self._done = True
+            if status == 'error':
+                self._error = RuntimeError(f'Policy worker failed: {payload}')
+            else:
+                self._value = payload
+        if self._error is not None:
+            raise self._error
+        return self._value
+
+
+class _PolicyInferenceProcess:
+    """Dedicated OS subprocess for ONNX + TransitionRuntime so the 50 Hz SPI loop never contends on Python's GIL."""
+
+    def __init__(self, model_path, contract_path, rough):
+        ctx = mp.get_context('spawn')
+        parent, child = ctx.Pipe()
+        self._conn = parent
+        self._proc = ctx.Process(
+            target=_policy_worker_main,
+            args=(child, model_path, contract_path, bool(rough)),
+            name='urdf4-policy-worker',
+            daemon=True,
+        )
+        self._proc.start()
+        child.close()
+        status, payload = self._conn.recv()
+        if status != 'ready':
+            self.shutdown()
+            raise RuntimeError(f'Policy worker failed to start: {payload}')
+
+    def warmup(self, sensors):
+        self._conn.send(('warmup', tuple(sensors)))
+        status, payload = self._conn.recv()
+        if status != 'ok':
+            raise RuntimeError(f'Policy worker warmup failed: {payload}')
+
+    def submit_infer(self, sensors, cmd, previous_action, reset_pose):
+        self._conn.send(('infer', tuple(sensors), np.asarray(cmd, dtype=np.float32),
+                         np.asarray(previous_action, dtype=np.float32), bool(reset_pose)))
+        return _ProcessFuture(self._conn)
+
+    def shutdown(self, wait=True, cancel_futures=True):
+        try:
+            if self._proc.is_alive():
+                self._conn.send(('close', None))
+        except Exception:
+            pass
+        try:
+            self._conn.close()
+        except Exception:
+            pass
+        if wait:
+            self._proc.join(timeout=2.0)
+        if self._proc.is_alive():
+            self._proc.terminate()
+            self._proc.join(timeout=1.0)
 
 
 def _smootherstep(progress):
@@ -170,10 +301,17 @@ class PolicyControl:
         self.pending_estimate = None
         self.previous_action = np.zeros(12, dtype=np.float32)
         self.warmed = False
+        self._inference_proc = (
+            _PolicyInferenceProcess(policy.model_path, policy.contract_path, profile.rough)
+            if (profile.stand_up_enabled and hasattr(policy, 'model_path') and hasattr(policy, 'contract_path'))
+            else None
+        )
         self._inference_pool = (
-            ThreadPoolExecutor(max_workers=1, thread_name_prefix='urdf4-policy')
+            None if self._inference_proc is not None
+            else ThreadPoolExecutor(max_workers=1, thread_name_prefix='urdf4-policy')
             if profile.stand_up_enabled else None
         )
+        self._has_async_worker = (self._inference_proc is not None) or (self._inference_pool is not None)
         self._inference_future = None
         self._ready_action = None
         self._inference_started = False
@@ -200,13 +338,15 @@ class PolicyControl:
         """首拍保留起立增益，按已确认的策略目标逐步切回常规增益。"""
         if self.phase != PHASE_POLICY:
             return self.profile.stand_kp, self.profile.stand_kd
-        if self._inference_pool is None or self._gain_steps >= _HANDOFF_GAIN_STEPS:
+        if not self._has_async_worker or self._gain_steps >= _HANDOFF_GAIN_STEPS:
             return default_kp, default_kd
         fraction = (self._gain_steps + int(self._pending_action_ready)) / _HANDOFF_GAIN_STEPS
         kp, kd = self.profile.stand_kp, self.profile.stand_kd
         return kp + fraction * (default_kp - kp), kd + fraction * (default_kd - kd)
 
     def close(self):
+        if self._inference_proc is not None:
+            self._inference_proc.shutdown(wait=True)
         if self._inference_pool is not None:
             self._inference_pool.shutdown(wait=True, cancel_futures=True)
 
@@ -351,7 +491,11 @@ class PolicyControl:
                     np.zeros((4, 2), dtype=np.float32),
                     np.full(4, 30., dtype=np.float32),
                 )
-                self._inference_pool.submit(self._warmup_policy, warmup_sensors).result()
+                if self._inference_proc is not None:
+                    self._inference_proc.warmup(warmup_sensors)
+                    self.warmed = True
+                else:
+                    self._inference_pool.submit(self._warmup_policy, warmup_sensors).result()
             self.prep_start = actual.copy()
             self._plan_stand_prep(self.prep_start)
             self.rise_start = self.profile.pre_stand_motor_target.copy()
@@ -446,7 +590,7 @@ class PolicyControl:
             self.pending_estimate = None
             return targets
 
-        if self._inference_pool is None:
+        if not self._has_async_worker:
             cmd, sensors, actual, self.pending_estimate = self._read(observed, latest)
             return self._propose_action(actual, self._infer(sensors, cmd, self.previous_action, False))
 
@@ -510,7 +654,7 @@ class PolicyControl:
         if self.estimator is not None and self.pending_estimate is not None:
             self.estimator.commit(self.pending_estimate)
             self.pending_estimate = None
-        if self._inference_pool is not None:
+        if self._has_async_worker:
             if self._pending_action_ready:
                 self._ready_action = None
                 if self._pending_future_used:
@@ -524,7 +668,7 @@ class PolicyControl:
             self._pending_future_used = False
 
     def needs_confirmed_observation(self):
-        return self._inference_pool is not None and self.phase == PHASE_POLICY
+        return self._has_async_worker and self.phase == PHASE_POLICY
 
     def observe_confirmed(self, observed, latest):
         """Feed the worker from the sample collected after successful dual-board CAN TX."""
@@ -539,7 +683,12 @@ class PolicyControl:
             # A result can finish between propose and confirm. Save it for the next
             # frame and start computing from the newest confirmed observation now.
             self._ready_action = future.result()
-        self._inference_future = self._inference_pool.submit(
-            self._infer, sensors, cmd, self.previous_action, reset
-        )
+        if self._inference_proc is not None:
+            self._inference_future = self._inference_proc.submit_infer(
+                sensors, cmd, self.previous_action, reset
+            )
+        else:
+            self._inference_future = self._inference_pool.submit(
+                self._infer, sensors, cmd, self.previous_action, reset
+            )
         self._inference_started = True
