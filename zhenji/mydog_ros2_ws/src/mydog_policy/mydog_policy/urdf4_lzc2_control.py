@@ -121,37 +121,66 @@ class JogControl:
         self.previous = self.pending
 
 
-class PolicyControl:
+class JointPolicyControl:
+    """统一策略使用的本体坐标、启动条件和双板确认语义。"""
+
     def __init__(self, profile, inputs, policy):
-        from .urdf4_lzc2_policy import ShadowReplay
+        from .urdf4_lzc2_targets import JointTargets
 
         self.profile, self.inputs, self.policy = profile, inputs, policy
-        self.motion = ShadowReplay(policy.contract)
+        self.motion = JointTargets(policy.contract)
         self.mount = mount_rotation(*profile.imu_mount_deg)
-        self.estimator = (
-            OnboardStateEstimator(**profile.onboard_estimator)
-            if profile.state_source == 'onboard' else None
-        )
-        self.pending_estimate = None
         self.previous_action = np.zeros(12, dtype=np.float32)
         self.warmed = False
 
-    def _read(self, observed, latest, *, reset_estimator=False):
-        from .urdf4_lzc2_runtime import TransitionSensors
-
+    def _proprioception(self, observed, latest):
         profile = self.profile
         cmd = self.inputs.current_command(profile.command_timeout_ns)
         if not np.all((profile.command_min <= cmd) & (cmd <= profile.command_max)):
             raise ValueError('Velocity request outside the calibrated command envelope')
         imu = observed['imu']['values']
         imu_rotation = quaternion_matrix(imu['quat']) @ self.mount.T
+        if imu_rotation[2, 2] < np.cos(profile.max_tilt_rad):
+            raise RuntimeError('Base pitch/roll exceeded the calibrated limit')
         gyro = self.mount @ (np.asarray(imu['gyro']) - profile.gyro_bias)
         q, dq, actual = profile.observations(observed, latest)
-        q_policy = (q - profile.zero) * profile.sign
-        dq_policy = dq * profile.sign
+        return cmd, gyro, imu_rotation, (q-profile.zero)*profile.sign, dq*profile.sign, actual
+
+    def _start(self, cmd, q, actual):
+        if np.any(cmd) or np.any(np.abs(q-self.motion.default) > self.profile.start_tolerance_rad):
+            raise InputUnavailable('Policy startup requires zero velocity command and calibrated starting posture')
+        self.motion.joint_target = (actual-self.profile.zero)*self.profile.sign
+        self.motion.joint_rate.fill(0.)
+        self.previous_action.fill(0.)
+        self.previous = actual
+
+    def _targets(self, raw, actual):
+        q, rate = self.motion.preview_target(raw)
+        desired = self.profile.zero+self.profile.sign*q
+        bounded, targets = self.profile.targets(actual, self.previous, desired, bound_rate=False)
+        clipped = np.clip(raw, -self.motion.action_limit, self.motion.action_limit)
+        self.pending = q, rate, clipped, bounded
+        return targets
+
+    def confirm(self):
+        self.motion.joint_target, self.motion.joint_rate, self.previous_action, self.previous = self.pending
+
+
+class PolicyControl(JointPolicyControl):
+    def __init__(self, profile, inputs, policy):
+        super().__init__(profile, inputs, policy)
+        self.estimator = (
+            OnboardStateEstimator(**profile.onboard_estimator)
+            if profile.state_source == 'onboard' else None
+        )
+        self.pending_estimate = None
+
+    def _read(self, observed, latest, *, reset_estimator=False):
+        from .urdf4_lzc2_runtime import TransitionSensors
+
+        cmd, gyro, imu_rotation, q_policy, dq_policy, actual = self._proprioception(observed, latest)
+        profile = self.profile
         if self.estimator is not None:
-            if imu_rotation[2, 2] < np.cos(profile.max_tilt_rad):
-                raise RuntimeError('Base pitch/roll exceeded the calibrated limit')
             tau_policy = profile.motor_torques(latest) * profile.sign
             if reset_estimator:
                 raw_sensors = self.estimator.reset(q_policy, dq_policy, tau_policy, imu_rotation, gyro)
@@ -163,14 +192,13 @@ class PolicyControl:
             sensors = TransitionSensors(*raw_sensors)
             return cmd, sensors, actual, pending_estimate
 
-        state = self.inputs.matching_state(observed['reference_ns'], profile.state_skew_ns)
+        state = self.inputs.matching_state(observed['reference_ns'], self.profile.state_skew_ns)
         xy, orientation, velocity = state[:2], state[2:6], state[6:9]
         orientation_wxyz = orientation[[3, 0, 1, 2]]
         rotation = quaternion_matrix(orientation_wxyz)
-        if min(rotation[2, 2], imu_rotation[2, 2]) < np.cos(profile.max_tilt_rad):
+        if rotation[2, 2] < np.cos(self.profile.max_tilt_rad):
             raise RuntimeError('Base pitch/roll exceeded the calibrated limit')
-        sensors = TransitionSensors(xy, orientation, velocity, gyro, -rotation[2],
-                                    q_policy, dq_policy,
+        sensors = TransitionSensors(xy, orientation, velocity, gyro, -rotation[2], q_policy, dq_policy,
                                     state[9:13].astype(bool), state[13:21].reshape(4, 2), state[21:25])
         return cmd, sensors, actual, None
 
@@ -178,31 +206,22 @@ class PolicyControl:
         from .urdf4_lzc2_runtime import TransitionRuntime
 
         cmd, sensors, actual, _ = self._read(observed, latest, reset_estimator=True)
-        if np.any(cmd) or np.any(np.abs(sensors.q-self.motion.default) > self.profile.start_tolerance_rad):
-            raise InputUnavailable('Policy startup requires zero velocity command and calibrated starting posture')
+        self.pending_estimate = None
+        self._start(cmd, sensors.q, actual)
         if not self.warmed:
             warmup = TransitionRuntime(self.policy.contract, sensors, rough=self.profile.rough)
             for _ in range(20):
                 self.policy.infer(warmup.observe(sensors, cmd, self.previous_action))
             self.warmed = True
         self.runtime = TransitionRuntime(self.policy.contract, sensors, rough=self.profile.rough)
-        self.motion.joint_target = (actual-self.profile.zero)*self.profile.sign
-        self.previous = actual
-        self.pending_estimate = None
 
     def propose(self, observed, latest):
-        cmd, sensors, actual, pending_estimate = self._read(observed, latest, reset_estimator=False)
+        cmd, sensors, actual, self.pending_estimate = self._read(observed, latest)
         raw = self.policy.infer(self.runtime.observe(sensors, cmd, self.previous_action))
-        q, rate = self.motion.preview_target(raw)
-        desired = self.profile.zero+self.profile.sign*q
-        bounded, targets = self.profile.targets(actual, self.previous, desired, bound_rate=False)
-        clipped = np.clip(raw, -self.motion.action_limit, self.motion.action_limit)
-        self.pending = q, rate, clipped, bounded
-        self.pending_estimate = pending_estimate
-        return targets
+        return self._targets(raw, actual)
 
     def confirm(self):
-        self.motion.joint_target, self.motion.joint_rate, self.previous_action, self.previous = self.pending
-        if self.estimator is not None and self.pending_estimate is not None:
+        super().confirm()
+        if self.pending_estimate is not None:
             self.estimator.commit(self.pending_estimate)
             self.pending_estimate = None

@@ -41,7 +41,7 @@ class MotionProfile:
             raise ValueError('Calibration must include each of the twelve motor IDs exactly once')
         by_id = {motor: motors[f'0x{motor:02X}'] for motor in MOTOR_IDS}
         self.motor_ids = MOTOR_IDS
-        if mode == 'policy':
+        if mode in ('policy', 'blind'):
             spec = data['policy']
             by_joint = {m['joint']: motor for motor, m in by_id.items()}
             if len(by_joint) != len(MOTOR_IDS) or set(by_joint) != set(model_contract['joint_order']):
@@ -53,35 +53,41 @@ class MotionProfile:
                 raise ValueError('Invalid calibrated joint sign or zero angle')
             self.imu_mount_deg = self._vector(spec['imu_mount_rpy_deg'], 3)
             self.gyro_bias = self._vector(spec['imu_gyro_bias_rad_s'], 3)
-            raw_source = spec.get('state_source')
-            if raw_source is None:
-                raw_source = 'topic' if spec.get('state_topic') else 'onboard'
-            if raw_source not in ('onboard', 'topic'):
-                raise ValueError('policy.state_source must be "onboard" or "topic"')
-            self.state_source = raw_source
-            if self.state_source == 'topic':
-                self.state_topic = spec['state_topic']
-                if not isinstance(self.state_topic, str) or not self.state_topic.startswith('/') or len(self.state_topic) < 2:
-                    raise ValueError('Use the commissioned estimator absolute ROS topic')
-                self.state_skew_ns = int(float(spec['state_skew_ms']) * 1.e6)
-                if not 0 < self.state_skew_ns <= 20_000_000:
-                    raise ValueError('Invalid policy state skew window')
-                self.onboard_estimator = None
+            if mode == 'blind':
+                self.state_source = 'proprioception'
             else:
-                self.state_topic = ''
-                self.state_skew_ns = 0
-                estimator_cfg = dict(DEFAULT_ONBOARD_ESTIMATOR_CONFIG)
-                overrides = spec.get('onboard_estimator')
-                if overrides is not None:
-                    if not isinstance(overrides, dict):
-                        raise ValueError('policy.onboard_estimator must be a JSON object')
-                    unknown = set(overrides) - set(DEFAULT_ONBOARD_ESTIMATOR_CONFIG)
-                    if unknown:
-                        raise ValueError(f'Unknown onboard_estimator parameters: {sorted(unknown)}')
-                    estimator_cfg.update(overrides)
-                # Eagerly validate estimator parameters before touching SPI.
-                OnboardStateEstimator(**estimator_cfg)
-                self.onboard_estimator = estimator_cfg
+                if type(spec['rough']) is not bool:
+                    raise ValueError('Invalid policy terrain flag')
+                self.rough = spec['rough']
+                raw_source = spec.get('state_source')
+                if raw_source is None:
+                    raw_source = 'topic' if spec.get('state_topic') else 'onboard'
+                if raw_source not in ('onboard', 'topic'):
+                    raise ValueError('policy.state_source must be "onboard" or "topic"')
+                self.state_source = raw_source
+                if self.state_source == 'topic':
+                    self.state_topic = spec['state_topic']
+                    if not isinstance(self.state_topic, str) or not self.state_topic.startswith('/') or len(self.state_topic) < 2:
+                        raise ValueError('Use the commissioned estimator absolute ROS topic')
+                    self.state_skew_ns = int(float(spec['state_skew_ms']) * 1.e6)
+                    if not 0 < self.state_skew_ns <= 20_000_000:
+                        raise ValueError('Invalid policy state skew window')
+                    self.onboard_estimator = None
+                else:
+                    self.state_topic = ''
+                    self.state_skew_ns = 0
+                    estimator_cfg = dict(DEFAULT_ONBOARD_ESTIMATOR_CONFIG)
+                    overrides = spec.get('onboard_estimator')
+                    if overrides is not None:
+                        if not isinstance(overrides, dict):
+                            raise ValueError('policy.onboard_estimator must be a JSON object')
+                        unknown = set(overrides) - set(DEFAULT_ONBOARD_ESTIMATOR_CONFIG)
+                        if unknown:
+                            raise ValueError(f'Unknown onboard_estimator parameters: {sorted(unknown)}')
+                        estimator_cfg.update(overrides)
+                    # Eagerly validate estimator parameters before touching SPI.
+                    OnboardStateEstimator(**estimator_cfg)
+                    self.onboard_estimator = estimator_cfg
             self.command_min = self._vector(spec['command_min'], 3)
             self.command_max = self._vector(spec['command_max'], 3)
             ranges = model_contract['training_settings']['commands']['ranges']
@@ -92,10 +98,8 @@ class MotionProfile:
                 raise ValueError('Policy command range must contain zero and fit the training envelope')
             self.max_tilt_rad = float(spec['max_tilt_rad'])
             self.start_tolerance_rad = float(spec['start_tolerance_rad'])
-            if not (0 < self.max_tilt_rad < np.pi / 2 and 0 < self.start_tolerance_rad <= .25
-                    and type(spec['rough']) is bool):
-                raise ValueError('Invalid policy tilt, start tolerance, or terrain flag')
-            self.rough = spec['rough']
+            if not (0 < self.max_tilt_rad < np.pi / 2 and 0 < self.start_tolerance_rad <= .25):
+                raise ValueError('Invalid policy tilt or start tolerance')
         self.lower = self._vector([by_id[i]['minimum_rad'] for i in self.motor_ids], 12)
         self.upper = self._vector([by_id[i]['maximum_rad'] for i in self.motor_ids], 12)
         self.speed = self._vector([by_id[i]['max_speed_rad_s'] for i in self.motor_ids], 12)

@@ -1,18 +1,10 @@
-"""Build the Isaac Gym training asset from the SolidWorks URDF4.0 export.
+# Copyright (c) 2026-2027 zh
+"""
+内容：
+    从 SolidWorks 导出生成 URDF4 训练资产，按称重结果在 trunk 质心处补足质量。
 
-The exported package is never modified.  This script copies it into
-``resources/robots/urdf4`` and applies only presentation-level changes:
-
-* ``package://URDF4.0.SLDASM/meshes/x.STL`` -> ``../meshes/x.STL`` so Isaac Gym
-  resolves the meshes relative to the URDF file;
-* a visual sphere on each foot link (the export has collision spheres only, so
-  the feet would be invisible in the viewer);
-* robot name ``urdf4_rs01``.
-
-Masses, inertias, joint origins/axes/limits and collision geometry are copied
-verbatim.  Re-run after every new SolidWorks export:
-
-    python legged_gym/scripts/prepare_urdf4_asset.py
+用法：
+    python unitree_rl_gym/legged_gym/scripts/prepare_urdf4_asset.py
 """
 
 import argparse
@@ -21,6 +13,8 @@ import json
 import os
 import re
 import shutil
+import xml.etree.ElementTree as ET
+from decimal import Decimal
 
 SCRIPT_DIR = os.path.dirname(os.path.realpath(__file__))
 LEGGED_GYM_ROOT = os.path.dirname(os.path.dirname(SCRIPT_DIR))
@@ -28,6 +22,7 @@ DEFAULT_SOURCE = os.path.join(
     os.path.dirname(LEGGED_GYM_ROOT), "URDF4.0.SLDASM"
 )
 DEFAULT_TARGET = os.path.join(LEGGED_GYM_ROOT, "resources", "robots", "urdf4")
+TOTAL_MASS_KG = Decimal("13.25")
 PACKAGE_PREFIX = "package://URDF4.0.SLDASM/meshes/"
 FOOT_LINK_PATTERN = re.compile(
     r'(<link\s+name="(?P<name>[A-Z]{2}_foot)">.*?</inertial>)'
@@ -59,6 +54,23 @@ def add_foot_visual(match):
     return match.group(1) + visual + match.group("body")
 
 
+def apply_trunk_mass(text):
+    """用十进制求和，避免将历史电池修正重复计入称重结果。"""
+    root = ET.fromstring(text)
+    masses = {link.attrib["name"]: Decimal(link.find("inertial/mass").attrib["value"])
+              for link in root.findall("link")}
+    added = TOTAL_MASS_KG - sum(masses.values())
+    trunk = masses["trunk"] + added
+    if trunk <= 0:
+        raise ValueError("Non-trunk masses exceed the measured total mass")
+    pattern = r'(<link\s+name="trunk">\s*<inertial>\s*<origin[^>]*?/>\s*)(<mass\s+value=")[^"]+(" */>)'
+    comment = f"<!-- 整机实测质量 {TOTAL_MASS_KG} kg，附加质量按 trunk 原质心处的点质量近似。 -->"
+    updated, count = re.subn(pattern, rf'\g<1>{comment}\n      \g<2>{trunk}\g<3>', text)
+    if count != 1:
+        raise ValueError(f"Expected exactly one trunk inertial mass, got {count}")
+    return updated.rstrip() + "\n"
+
+
 def convert(text):
     if PACKAGE_PREFIX not in text:
         raise ValueError(f"Expected mesh prefix {PACKAGE_PREFIX!r} in the URDF")
@@ -72,11 +84,11 @@ def convert(text):
             f"Unexpected URDF structure: robot tags={robot_count}, "
             f"foot links={foot_count} (expected 1 and 4)"
         )
-    return text
+    return apply_trunk_mass(text)
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser = argparse.ArgumentParser(description="Prepare the mass-corrected URDF4 training asset.")
     parser.add_argument("--source", default=DEFAULT_SOURCE)
     parser.add_argument("--target", default=DEFAULT_TARGET)
     args = parser.parse_args()
@@ -104,8 +116,9 @@ def main():
         shutil.copy2(
             os.path.join(source_meshes, name), os.path.join(target_meshes, name)
         )
+    source_masses = [Decimal(node.attrib["value"]) for node in ET.parse(source_urdf).findall("link/inertial/mass")]
     manifest = {
-        "source_urdf": os.path.realpath(source_urdf),
+        "source_urdf": os.path.relpath(source_urdf, os.path.dirname(LEGGED_GYM_ROOT)),
         "source_urdf_sha256": sha256(source_urdf),
         "training_urdf_sha256": sha256(target_urdf),
         "meshes": referenced,
@@ -113,7 +126,14 @@ def main():
             "mesh paths made relative",
             "foot visual spheres added",
             "robot renamed to urdf4_rs01",
+            "按整机称重在 trunk 原质心补足质量，采用点质量近似",
         ],
+        "mass_correction": {
+            "target_mass_kg": float(TOTAL_MASS_KG),
+            "source_mass_kg": float(sum(source_masses)),
+            "trunk_added_kg": float(TOTAL_MASS_KG - sum(source_masses)),
+            "trunk_mass_kg": float(ET.fromstring(converted).find("link[@name='trunk']/inertial/mass").attrib["value"]),
+        },
     }
     with open(
         os.path.join(args.target, "source.json"), "w", encoding="utf-8"
