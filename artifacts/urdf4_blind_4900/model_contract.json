@@ -1,0 +1,727 @@
+{
+  "schema": "urdf4_blind_v1",
+  "model_id": "urdf4_blind_4900_a21c13696554",
+  "dt": 0.02,
+  "frame_size": 45,
+  "history_length": 20,
+  "public_size": 900,
+  "public_frame": [
+    "gyro*.25:3",
+    "gravity:3",
+    "command*[2,2,.25]:3",
+    "q-default:12",
+    "dq*.05:12",
+    "previous_clipped_action:12"
+  ],
+  "action_clip": 4.0,
+  "joint_order": [
+    "FL_hip_joint",
+    "FL_thigh_joint",
+    "FL_calf_joint",
+    "FR_hip_joint",
+    "FR_thigh_joint",
+    "FR_calf_joint",
+    "RL_hip_joint",
+    "RL_thigh_joint",
+    "RL_calf_joint",
+    "RR_hip_joint",
+    "RR_thigh_joint",
+    "RR_calf_joint"
+  ],
+  "default_joint_angles": {
+    "FR_hip_joint": 0.0,
+    "FR_thigh_joint": 0.41428,
+    "FR_calf_joint": -1.28031,
+    "FL_hip_joint": 0.0,
+    "FL_thigh_joint": -0.41428,
+    "FL_calf_joint": 1.28031,
+    "RR_hip_joint": 0.0,
+    "RR_thigh_joint": 0.41428,
+    "RR_calf_joint": -1.28031,
+    "RL_hip_joint": 0.0,
+    "RL_thigh_joint": -0.41428,
+    "RL_calf_joint": 1.28031
+  },
+  "foot_order": [
+    "FL",
+    "FR",
+    "RL",
+    "RR"
+  ],
+  "control": {
+    "action_scale": 0.25,
+    "action_scale_by_joint": {
+      "hip": 0.15,
+      "thigh": 0.25,
+      "calf": 0.25
+    },
+    "control_type": "P",
+    "damping": {
+      "hip": 1.0,
+      "thigh": 1.0,
+      "calf": 1.0
+    },
+    "decimation": 8,
+    "stiffness": {
+      "hip": 40.0,
+      "thigh": 40.0,
+      "calf": 40.0
+    }
+  },
+  "actuator": {
+    "closed_loop_delay_s": 0.04,
+    "continuous_torque_nm": 6.0,
+    "control_dt_s": 0.02,
+    "coulomb_friction_nm": 0.156,
+    "friction_smoothing_rad_s": 0.05,
+    "peak_torque_limit_nm": 14.0,
+    "response_gain": 0.928,
+    "response_update_dt_s": 0.005,
+    "runtime_dof_order": [
+      "FL_hip_joint",
+      "FL_thigh_joint",
+      "FL_calf_joint",
+      "FR_hip_joint",
+      "FR_thigh_joint",
+      "FR_calf_joint",
+      "RL_hip_joint",
+      "RL_thigh_joint",
+      "RL_calf_joint",
+      "RR_hip_joint",
+      "RR_thigh_joint",
+      "RR_calf_joint"
+    ],
+    "target_acceleration_limit_rad_s2": {
+      "hip": 60.0,
+      "thigh": 78.0,
+      "calf": 96.0
+    },
+    "target_rate_limit_rad_s": {
+      "hip": 2.0,
+      "thigh": 2.6,
+      "calf": 3.2
+    },
+    "time_constant_s": 0.0319
+  },
+  "normalization": {
+    "clip_actions": 4.0,
+    "clip_observations": 100.0,
+    "obs_scales": {
+      "ang_vel": 0.25,
+      "dof_pos": 1.0,
+      "dof_vel": 0.05,
+      "height_measurements": 5.0,
+      "lin_vel": 2.0,
+      "yaw_rate_error_mean": 4.0
+    }
+  },
+  "training_settings": {
+    "asset": {
+      "angular_damping": 0.0,
+      "armature": 0.0,
+      "collapse_fixed_joints": true,
+      "default_dof_drive_mode": 3,
+      "density": 0.001,
+      "disable_gravity": false,
+      "file": "{LEGGED_GYM_ROOT_DIR}/resources/robots/urdf4/urdf/urdf4_rs01.urdf",
+      "fix_base_link": false,
+      "flip_visual_attachments": false,
+      "foot_name": "foot",
+      "linear_damping": 0.0,
+      "max_angular_velocity": 1000.0,
+      "max_linear_velocity": 1000.0,
+      "name": "urdf4_rs01",
+      "penalize_contacts_on": [
+        "hip",
+        "thigh",
+        "calf"
+      ],
+      "replace_cylinder_with_capsule": false,
+      "self_collisions": 1,
+      "terminate_after_contacts_on": [
+        "trunk"
+      ],
+      "thickness": 0.01
+    },
+    "command_curriculum": {
+      "ema_rate": 0.2,
+      "enabled": true,
+      "initial_level": 0.5,
+      "level_step": 0.1,
+      "min_linear_tracking": 0.7,
+      "min_timeout_fraction": 0.85,
+      "min_yaw_tracking": 0.6
+    },
+    "commands": {
+      "curriculum": false,
+      "fixed_command": null,
+      "frontier_probability": 0.15,
+      "heading_command": false,
+      "max_curriculum": 1.0,
+      "min_planar_speed_m_s": 0.05,
+      "min_yaw_speed_rad_s": 0.1,
+      "num_commands": 4,
+      "ranges": {
+        "ang_vel_yaw": [
+          -1.0,
+          1.0
+        ],
+        "heading": [
+          0.0,
+          0.0
+        ],
+        "lin_vel_x": [
+          -0.5,
+          0.8
+        ],
+        "lin_vel_y": [
+          -0.35,
+          0.35
+        ]
+      },
+      "resampling_time": 4.0,
+      "single_axis_probability": 0.65,
+      "stand_probability": 0.18
+    },
+    "control": {
+      "action_scale": 0.25,
+      "action_scale_by_joint": {
+        "hip": 0.15,
+        "thigh": 0.25,
+        "calf": 0.25
+      },
+      "control_type": "P",
+      "damping": {
+        "hip": 1.0,
+        "thigh": 1.0,
+        "calf": 1.0
+      },
+      "decimation": 8,
+      "stiffness": {
+        "hip": 40.0,
+        "thigh": 40.0,
+        "calf": 40.0
+      }
+    },
+    "domain_rand": {
+      "added_mass_range": [
+        -0.5,
+        0.5
+      ],
+      "armature_range_kg_m2": [
+        0.0,
+        0.001
+      ],
+      "base_com_offset_m": [
+        0.01,
+        0.01,
+        0.01
+      ],
+      "damping_scale_range": [
+        0.8,
+        1.5
+      ],
+      "friction_range": [
+        0.0,
+        1.8
+      ],
+      "hold_probability": [
+        0.01,
+        0.03
+      ],
+      "link_mass_scale_range": [
+        0.97,
+        1.03
+      ],
+      "max_push_vel_xy": 1.0,
+      "motor_strength_range": [
+        0.9,
+        1.05
+      ],
+      "push_interval": 751.0,
+      "push_interval_s": 15,
+      "push_robots": false,
+      "randomize_armature": true,
+      "randomize_base_com": true,
+      "randomize_base_mass": true,
+      "randomize_friction": true,
+      "randomize_gains": true,
+      "randomize_link_mass": true,
+      "randomize_motor_strength": true,
+      "randomize_restitution": false,
+      "randomize_rs01_actuator": true,
+      "restitution_range": [
+        0.0,
+        0.2
+      ],
+      "rs01_delay_step_offset_range": [
+        -4,
+        0
+      ],
+      "rs01_friction_scale_range": [
+        0.7,
+        1.5
+      ],
+      "rs01_response_gain_scale_range": [
+        0.92,
+        1.13
+      ],
+      "rs01_time_constant_scale_range": [
+        0.65,
+        1.25
+      ],
+      "stiffness_scale_range": [
+        0.875,
+        1.125
+      ]
+    },
+    "env": {
+      "env_spacing": 2.5,
+      "episode_length_s": 24.0,
+      "frame_size": 45,
+      "history_length": 20,
+      "num_actions": 12,
+      "num_envs": 2048,
+      "num_observations": 900,
+      "num_privileged_obs": 93,
+      "send_timeouts": true,
+      "test": false
+    },
+    "gait": {
+      "foot_radius_m": 0.02,
+      "period_s": 0.5,
+      "randomize_phase_on_reset": true,
+      "stance_ratio": 0.6,
+      "swing_clearance_m": 0.03
+    },
+    "imu": {
+      "attitude_drift_limit_deg": 2.5,
+      "attitude_drift_std_deg": 0.8,
+      "attitude_drift_tau_s": 4.0,
+      "clean_env_fraction": 0.1,
+      "enabled": true,
+      "gravity_noise_std": 0.01,
+      "gravity_spike": 0.05,
+      "gyro_bias_limit_rad_s": 0.016,
+      "gyro_bias_rad_s": 0.011,
+      "gyro_bias_walk_rad_s_sqrt_s": 0.0005,
+      "gyro_noise_std_rad_s": 0.01,
+      "gyro_scale_error": 0.03,
+      "gyro_spike_rad_s": 0.4,
+      "latency_range_s": [
+        0.0,
+        0.01
+      ],
+      "mount_roll_pitch_deg": 2.0,
+      "mount_yaw_deg": 2.0,
+      "spike_probability": 0.01,
+      "stale_frame_probability": 0.01
+    },
+    "init_member_classes": {},
+    "init_state": {
+      "ang_vel": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "default_joint_angles": {
+        "FR_hip_joint": 0.0,
+        "FR_thigh_joint": 0.41428,
+        "FR_calf_joint": -1.28031,
+        "FL_hip_joint": 0.0,
+        "FL_thigh_joint": -0.41428,
+        "FL_calf_joint": 1.28031,
+        "RR_hip_joint": 0.0,
+        "RR_thigh_joint": 0.41428,
+        "RR_calf_joint": -1.28031,
+        "RL_hip_joint": 0.0,
+        "RL_thigh_joint": -0.41428,
+        "RL_calf_joint": 1.28031
+      },
+      "lin_vel": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "low_height": 0.212,
+      "low_pose": [
+        0.0,
+        -0.16428,
+        0.78031,
+        0.0,
+        0.16428,
+        -0.78031,
+        0.0,
+        -0.16428,
+        0.78031,
+        0.0,
+        0.16428,
+        -0.78031
+      ],
+      "low_probability": 0.2,
+      "pos": [
+        0.0,
+        0.0,
+        0.3
+      ],
+      "randomize_yaw": true,
+      "reset_angular_velocity_rad_s": 0.12,
+      "reset_dof_position_noise_rad": 0.025,
+      "reset_linear_velocity_m_s": 0.04,
+      "rot": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    "joint_sensor": {
+      "enabled": true,
+      "latency_range_s": [
+        0.0,
+        0.01
+      ],
+      "position_noise_rad": 0.01,
+      "velocity_noise_rad_s": 0.5,
+      "zero_offset_rad": 0.03
+    },
+    "mixed_terrain": {
+      "blend_width_m": 1.0,
+      "names": [
+        "flat",
+        "wave",
+        "random",
+        "slope"
+      ],
+      "origins_xy": [
+        [
+          38.0,
+          0.0
+        ],
+        [
+          0.0,
+          -12.0
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          12.0
+        ]
+      ],
+      "random_amp_m": 0.012,
+      "random_seed": 18052,
+      "random_spacing_m": 0.4,
+      "rough_band_half_width_m": 6.0,
+      "slope_deg": 4.0,
+      "slope_period_m": 8.0
+    },
+    "noise": {
+      "add_noise": true,
+      "noise_level": 1.0,
+      "noise_scales": {
+        "ang_vel": 0.2,
+        "dof_pos": 0.01,
+        "dof_vel": 1.5,
+        "gravity": 0.05,
+        "height_measurements": 0.1,
+        "lin_vel": 0.1
+      }
+    },
+    "normalization": {
+      "clip_actions": 4.0,
+      "clip_observations": 100.0,
+      "obs_scales": {
+        "ang_vel": 0.25,
+        "dof_pos": 1.0,
+        "dof_vel": 0.05,
+        "height_measurements": 5.0,
+        "lin_vel": 2.0,
+        "yaw_rate_error_mean": 4.0
+      }
+    },
+    "push": {
+      "application_height_m": 0.05,
+      "duration_s": [
+        0.1,
+        0.3
+      ],
+      "enabled": true,
+      "first_delay_s": [
+        3.0,
+        6.0
+      ],
+      "initial_strength": 0.3,
+      "interval_s": [
+        5.0,
+        9.0
+      ],
+      "peak_force_n": [
+        8.0,
+        20.0
+      ],
+      "ramp_s": 600.0
+    },
+    "rewards": {
+      "base_height_target": 0.28,
+      "cycle_lin_vel_sigma_m_s": 0.03,
+      "cycle_yaw_rate_sigma_rad_s": 0.05,
+      "foot_contact_force_threshold": 3.0,
+      "foot_contact_release_force_threshold": 1.5,
+      "max_contact_force": 100.0,
+      "min_base_height_m": 0.14,
+      "only_positive_rewards": false,
+      "scales": {
+        "action_rate": -0.015,
+        "ang_vel_xy": -0.08,
+        "base_height": -15.0,
+        "collision": -1.0,
+        "cycle_ang_vel": 0.5,
+        "cycle_lin_vel": 0.5,
+        "diagonal_support": 0.45,
+        "dof_pos_limits": -5.0,
+        "electrical_load": -0.08,
+        "feet_slip": -0.25,
+        "lin_vel_z": -2.0,
+        "line_tracking": 0.4,
+        "orientation": -3.0,
+        "raw_torque_over_peak": -0.5,
+        "stand_still": -0.35,
+        "termination": -100.0,
+        "tracking_ang_vel": 0.75,
+        "tracking_lin_vel": 1.5
+      },
+      "soft_dof_pos_limit": 0.9,
+      "soft_dof_vel_limit": 0.6,
+      "soft_torque_limit": 1.0,
+      "tracking_sigma": 0.06,
+      "yaw_tracking_sigma": 0.1
+    },
+    "rough": {
+      "amplitude_m": 0.003,
+      "exact_fast_fraction": 0.1,
+      "fast_cross_yaw_damping": 0.6,
+      "fast_cross_yaw_gain": 1.5,
+      "fast_cross_yaw_limit": 0.07,
+      "flat_stride": 4,
+      "grid_m": 0.1,
+      "handoff_tolerance_s": 0.02,
+      "rough_amp_weight": 0.5,
+      "spawn_jitter_m": 1.0,
+      "terrain_seed": 18051,
+      "wavelengths_m": [
+        0.44,
+        0.67,
+        1.05,
+        1.62
+      ]
+    },
+    "rs01_actuator": {
+      "closed_loop_delay_s": 0.04,
+      "continuous_torque_nm": 6.0,
+      "control_dt_s": 0.02,
+      "coulomb_friction_nm": 0.156,
+      "friction_smoothing_rad_s": 0.05,
+      "peak_torque_limit_nm": 14.0,
+      "response_gain": 0.928,
+      "response_update_dt_s": 0.005,
+      "runtime_dof_order": [
+        "FL_hip_joint",
+        "FL_thigh_joint",
+        "FL_calf_joint",
+        "FR_hip_joint",
+        "FR_thigh_joint",
+        "FR_calf_joint",
+        "RL_hip_joint",
+        "RL_thigh_joint",
+        "RL_calf_joint",
+        "RR_hip_joint",
+        "RR_thigh_joint",
+        "RR_calf_joint"
+      ],
+      "target_acceleration_limit_rad_s2": {
+        "hip": 60.0,
+        "thigh": 78.0,
+        "calf": 96.0
+      },
+      "target_rate_limit_rad_s": {
+        "hip": 2.0,
+        "thigh": 2.6,
+        "calf": 3.2
+      },
+      "time_constant_s": 0.0319
+    },
+    "seed": 1,
+    "sim": {
+      "dt": 0.0025,
+      "gravity": [
+        0.0,
+        0.0,
+        -9.81
+      ],
+      "physx": {
+        "bounce_threshold_velocity": 0.5,
+        "contact_collection": 2,
+        "contact_offset": 0.003,
+        "default_buffer_size_multiplier": 5,
+        "max_depenetration_velocity": 0.25,
+        "max_gpu_contact_pairs": 8388608,
+        "num_position_iterations": 8,
+        "num_threads": 10,
+        "num_velocity_iterations": 2,
+        "rest_offset": 0.0,
+        "solver_type": 1
+      },
+      "substeps": 1,
+      "up_axis": 1
+    },
+    "terrain": {
+      "border_size": 25,
+      "curriculum": false,
+      "dynamic_friction": 0.6,
+      "horizontal_scale": 0.1,
+      "max_init_terrain_level": 5,
+      "measure_heights": false,
+      "measured_points_x": [
+        -0.8,
+        -0.7,
+        -0.6,
+        -0.5,
+        -0.4,
+        -0.3,
+        -0.2,
+        -0.1,
+        0.0,
+        0.1,
+        0.2,
+        0.3,
+        0.4,
+        0.5,
+        0.6,
+        0.7,
+        0.8
+      ],
+      "measured_points_y": [
+        -0.5,
+        -0.4,
+        -0.3,
+        -0.2,
+        -0.1,
+        0.0,
+        0.1,
+        0.2,
+        0.3,
+        0.4,
+        0.5
+      ],
+      "mesh_type": "plane",
+      "num_cols": 20,
+      "num_rows": 10,
+      "restitution": 0.0,
+      "selected": false,
+      "slope_treshold": 0.75,
+      "static_friction": 0.6,
+      "terrain_kwargs": null,
+      "terrain_length": 8.0,
+      "terrain_proportions": [
+        0.1,
+        0.1,
+        0.35,
+        0.25,
+        0.2
+      ],
+      "terrain_width": 8.0,
+      "vertical_scale": 0.005
+    },
+    "viewer": {
+      "lookat": [
+        0.0,
+        0.0,
+        0.25
+      ],
+      "pos": [
+        1.6,
+        -1.8,
+        0.9
+      ],
+      "ref_env": 0
+    }
+  },
+  "mixed_terrain": {
+    "blend_width_m": 1.0,
+    "names": [
+      "flat",
+      "wave",
+      "random",
+      "slope"
+    ],
+    "origins_xy": [
+      [
+        38.0,
+        0.0
+      ],
+      [
+        0.0,
+        -12.0
+      ],
+      [
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        12.0
+      ]
+    ],
+    "random_amp_m": 0.012,
+    "random_seed": 18052,
+    "random_spacing_m": 0.4,
+    "rough_band_half_width_m": 6.0,
+    "slope_deg": 4.0,
+    "slope_period_m": 8.0
+  },
+  "rough_ground": {
+    "amplitude_m": 0.003,
+    "exact_fast_fraction": 0.1,
+    "fast_cross_yaw_damping": 0.6,
+    "fast_cross_yaw_gain": 1.5,
+    "fast_cross_yaw_limit": 0.07,
+    "flat_stride": 4,
+    "grid_m": 0.1,
+    "handoff_tolerance_s": 0.02,
+    "rough_amp_weight": 0.5,
+    "spawn_jitter_m": 1.0,
+    "terrain_seed": 18051,
+    "wavelengths_m": [
+      0.44,
+      0.67,
+      1.05,
+      1.62
+    ]
+  },
+  "urdf_sha256": "c7a12ce73045fdb05dd23489f7f8d6c4f4f0d1c68428ae0998babb18c41faabc",
+  "onnx": {
+    "file": "student.onnx",
+    "sha256": "a21c136965549f39db0d01d8853f1053d886c2355b50e0a14679aebf3c0a5baa",
+    "opset": 17,
+    "provider": "CPUExecutionProvider",
+    "input": {
+      "name": "public_obs",
+      "shape": [
+        1,
+        900
+      ],
+      "dtype": "float32"
+    },
+    "output": {
+      "name": "action",
+      "shape": [
+        1,
+        12
+      ],
+      "dtype": "float32"
+    }
+  }
+}

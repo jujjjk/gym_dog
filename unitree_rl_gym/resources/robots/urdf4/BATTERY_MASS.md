@@ -1,34 +1,13 @@
-# Battery mass correction — 2026-11-16
+# URDF4 整机质量
 
-Active asset: `urdf/urdf4_rs01.urdf`.
+训练资产为 `urdf/urdf4_rs01.urdf`。从仓库根目录运行 `python unitree_rl_gym/legged_gym/scripts/prepare_urdf4_asset.py`，生成器以整机实测 13.25 kg 为目标，在 `trunk` 原质心处补足质量。原始导出和当前资产的来源、质量及文件标识见同目录 `source.json`。
 
-| Quantity | Before (kg) | After (kg) |
-|---|---:|---:|
-| trunk | 5.1784426438803 | 5.9784426438803 |
-| Whole robot | 11.569864831733414 | 12.369864831733413 |
+| 版本 | trunk 质量（kg） | 整机质量（kg） |
+| --- | ---: | ---: |
+| SolidWorks 导出 | 5.1784426438803 | 11.569864831733415 |
+| 2026-11-16 电池修正 | 5.9784426438803 | 12.369864831733415 |
+| 2026-12-12 实测整机 | 6.858577812146885 | 13.25 |
 
-The user requested the missing 0.800 kg battery be included. Battery placement
-and dimensions were not supplied. This is a provisional point-mass addition at
-the original trunk centre of mass; **trunk CoM and rotational inertia are unchanged**.
-The robot's aggregate CoM follows the new link masses normally. A measured
-battery pose/shape is needed for a finite-volume inertia correction.
+本次增量为 0.880135168266585 kg。相对原始导出的总增量 1.680135168266585 kg 已包含历史电池修正。附加件尺寸和安装位置待测，因此使用点质量近似，沿用原质心和惯量张量。各腿质量及关节几何保持 SolidWorks 数据。
 
-`urdf/urdf4_rs01_no_battery_legacy.urdf` is an exact snapshot of the previous asset
-(SHA256 `528c088ff240916b04dfc98611ae9437b92a31cfafc9a297399632e8d0774b91`).
-`source.json` records the active hash, mass delta and approximation.
-
-Legacy AMP datasets, validation receipts, reference banks and checkpoints were
-not relabeled. Their old mass/URDF validation does not certify this corrected
-asset; new-motion validation and a matching reference bank are needed before
-new AMP training. Existing validation/export hash guards intentionally reject
-old data paired with the new asset. Historical replay must explicitly use the
-legacy asset and its matching contracts.
-
-MuJoCo scene generation verifies mass against the contracted URDF rather than a
-hard-coded 11.57 kg. Cached policy bundles also check the URDF hash and scene
-mass to prevent silent replay of a stale scene after a mass correction.
-
-Import checks and exact numeric results:
-`artifacts/urdf4_battery_mass_20261116/` at the repository root. These verify
-asset loading and mass only; no new gait, policy-transfer or hardware validation
-is claimed. Joint order, collision geometry, RS01 actuator and PD are unchanged.
+历史无电池资产在 `urdf/urdf4_rs01_no_battery_legacy.urdf`。12.37 kg 版可从提交 `1da58e8c` 的同名训练资产复查。旧运动库、策略和场景的质量验证仅覆盖各自原始资产，重新使用时需匹配相应 URDF 及模型契约。
