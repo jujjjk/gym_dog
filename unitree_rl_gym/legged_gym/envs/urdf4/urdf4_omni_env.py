@@ -410,7 +410,7 @@ class Urdf4OmniRobot(LeggedRobot):
         return stance | ~self._moving().unsqueeze(1)
 
     # --------------------------------------------------------------- simulation
-    def step(self, actions):
+    def _advance_target(self, actions):
         clip = self.cfg.normalization.clip_actions
         self.actions = torch.clip(actions, -clip, clip).to(self.device)
         self.position_target, self.target_rate = limit_position_target(
@@ -421,6 +421,9 @@ class Urdf4OmniRobot(LeggedRobot):
             self.target_acceleration_limit,
             self.dt,
         )
+
+    def step(self, actions):
+        self._advance_target(actions)
         self.render()
         for _ in range(self.cfg.control.decimation):
             self.torques = self._compute_torques(self.actions).view(self.torques.shape)
@@ -514,6 +517,9 @@ class Urdf4OmniRobot(LeggedRobot):
         self._refresh_feet()
         resample = (self.episode_length_buf % self.command_resample_steps == 0).nonzero().flatten()
         self._resample_commands(resample)
+        self._update_motion_state()
+
+    def _update_motion_state(self):
         error = self.commands[:, :3] - torch.cat((self.base_lin_vel[:, :2], self.base_ang_vel[:, 2:3]), dim=1)
         self.velocity_error.push(error)
         self.velocity_drift = self.velocity_error.mean()

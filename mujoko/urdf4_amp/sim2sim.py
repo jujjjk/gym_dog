@@ -103,6 +103,7 @@ class StudentSim:
         self.response_every=round(act['response_update_dt_s']/self.dt);self.delay_steps=round(act['closed_loop_delay_s']/act['response_update_dt_s'])
         self.alpha=np.float32(1-np.exp(-act['response_update_dt_s']/act['time_constant_s']))
         self.decimation=self.c['control']['decimation'];assert abs(self.dt*self.decimation-float(self.policy_dt))<1e-8
+        self.substep_dq = np.empty((self.decimation, len(self.names)), dtype=np.float64)
         self.contacts=np.zeros(4,bool);self.load=np.zeros(4);self.raw=np.zeros(12);self.motor=self.raw.copy();self.applied=self.raw.copy()
         self.reset()
 
@@ -154,9 +155,13 @@ class StudentSim:
         self.rate=np.clip(self.rate+np.clip(want-self.rate,-self.accel_limit*self.policy_dt,self.accel_limit*self.policy_dt),-self.rate_limit,self.rate_limit)
         nxt=self.target+self.rate*self.policy_dt;crossed=(desired-self.target)*(desired-nxt)<=0
         self.target=np.where(crossed,desired,nxt);self.rate=np.where(crossed,0,self.rate).astype(np.float32)
+        return self._step_physics(torque_limit)
+
+    def _step_physics(self, torque_limit):
+        """按已确认目标推进响应和动力学，保持拍可直接复用本段。"""
         samples=[];act=self.c['actuator']
         limit=act['peak_torque_limit_nm'] if torque_limit is None else torque_limit
-        for _ in range(self.decimation):
+        for substep in range(self.decimation):
             if self.response_tick%self.response_every==0:
                 self.delay=np.roll(self.delay,1,axis=0);self.delay[0]=self.target
                 equilibrium=self.default+np.float32(act['response_gain'])*(self.delay[self.delay_steps]-self.default)
@@ -166,6 +171,7 @@ class StudentSim:
             self.motor=np.clip(self.raw,-limit,limit)
             self.applied=self.motor-act['coulomb_friction_nm']*np.tanh(self.d.qvel[self.va]/act['friction_smoothing_rad_s'])
             self.d.qfrc_applied[:]=0;self.d.qfrc_applied[self.va]=self.applied
+            self.substep_dq[substep] = self.d.qvel[self.va]
             samples.append(np.stack((self.raw,self.motor,self.applied)))
             self.mj.mj_step(self.m,self.d)
         self.mj.mj_forward(self.m,self.d);self.policy_tick+=1

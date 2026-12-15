@@ -1,0 +1,105 @@
+{
+  "engine": "mj",
+  "enabled": false,
+  "disturbed": true,
+  "seed": 3,
+  "continuous": {
+    "fwd_15s": {
+      "max_cross_cm": 27.57103152908868,
+      "end_cross_cm": -27.57103152908868,
+      "travel_cm": 582.8026561884828,
+      "max_heading_deg": 11.237918197449691,
+      "end_heading_deg": -10.423155184524468
+    },
+    "fwd_080_3s": {
+      "max_cross_cm": 7.923614965599709,
+      "end_cross_cm": -7.923614965599709,
+      "travel_cm": 193.22639318603927,
+      "max_heading_deg": 3.659151889940014,
+      "end_heading_deg": -2.4080246436976163
+    },
+    "bwd_9s": {
+      "max_cross_cm": 12.824252767026683,
+      "end_cross_cm": -11.869644230505905,
+      "travel_cm": 246.44915140941222,
+      "max_heading_deg": 4.646259023738539,
+      "end_heading_deg": -0.6846540486899801
+    },
+    "lat_left_9s": {
+      "max_cross_cm": 19.68745533500951,
+      "end_cross_cm": 18.84915705360706,
+      "travel_cm": 144.26792705716986,
+      "max_heading_deg": 14.236535718306525,
+      "end_heading_deg": 12.160389831443286
+    },
+    "lat_left_035_3s": {
+      "max_cross_cm": 5.888855486541954,
+      "end_cross_cm": 3.6630424049198274,
+      "travel_cm": 80.2052548546079,
+      "max_heading_deg": 5.323391864343189,
+      "end_heading_deg": 3.2472459774799494
+    },
+    "lat_right_9s": {
+      "max_cross_cm": 9.344807566282746,
+      "end_cross_cm": 9.06188402498196,
+      "travel_cm": 132.09284084168178,
+      "max_heading_deg": 7.603019529406772,
+      "end_heading_deg": -7.603019529406772
+    },
+    "lat_right_035_3s": {
+      "max_cross_cm": 9.47026977547043,
+      "end_cross_cm": 9.47026977547043,
+      "travel_cm": 70.74074211904548,
+      "max_heading_deg": 3.042003343576443,
+      "end_heading_deg": -3.042003343576443
+    },
+    "diag_pp": {
+      "max_cross_cm": 9.869428167160132,
+      "end_cross_cm": -9.801612714857622,
+      "travel_cm": 47.13918492906556,
+      "max_heading_deg": 2.7261933977241646,
+      "end_heading_deg": 1.297484071311223
+    },
+    "diag_pm": {
+      "max_cross_cm": 11.051552868579142,
+      "end_cross_cm": 4.94284524499461,
+      "travel_cm": 44.51957423855694,
+      "max_heading_deg": 5.006013536712439,
+      "end_heading_deg": 5.006013536712439
+    },
+    "diag_mp": {
+      "max_cross_cm": 7.605006161926628,
+      "end_cross_cm": 7.605006161926628,
+      "travel_cm": 36.89533012558739,
+      "max_heading_deg": 7.87609839449061,
+      "end_heading_deg": 7.373571349143289
+    },
+    "diag_mm": {
+      "max_cross_cm": 5.073733206547759,
+      "end_cross_cm": -4.6909264746935495,
+      "travel_cm": 35.88085142818089,
+      "max_heading_deg": 5.581926057578592,
+      "end_heading_deg": -4.534479556983365
+    }
+  },
+  "gait": {
+    "fail": 0,
+    "mean_peak_mm": 46.77951582261377,
+    "min_peak_mm": 36.52498440684504,
+    "spread_mm": 22.85004935481292,
+    "bounce_mm": 16.300979519352186,
+    "roll_ptp_deg": 7.226484574767678,
+    "pitch_ptp_deg": 5.43388067692245,
+    "diagonal_support": 0.9773076923076923,
+    "pair_sync_err": 0.08846153846153847,
+    "landing_force_p95_n": 232.69865086953718,
+    "stand_roll_ptp_deg": 0.8598709769120079,
+    "stand_pitch_ptp_deg": 1.0294069351555086,
+    "stand_drift_cm": 1.0602097562203407,
+    "fast_vx": 0.6440189480781555,
+    "fast_peak_mm": 43.4551613060452,
+    "fast_bounce_mm": 14.078341069209188,
+    "fast_roll_deg": 13.381726073087687,
+    "fast_pitch_deg": 3.8363273478742057
+  }
+}

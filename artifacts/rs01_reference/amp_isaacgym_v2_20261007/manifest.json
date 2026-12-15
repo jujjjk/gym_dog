@@ -1,0 +1,384 @@
+{
+  "kind": "recorded_isaacgym_plant",
+  "source": "rs01_omni_v30_clearance",
+  "amp_training_approved": true,
+  "frame_dt_s": 0.02,
+  "joint_order": [
+    "FL_hip_joint",
+    "FL_thigh_joint",
+    "FL_calf_joint",
+    "FR_hip_joint",
+    "FR_thigh_joint",
+    "FR_calf_joint",
+    "RL_hip_joint",
+    "RL_thigh_joint",
+    "RL_calf_joint",
+    "RR_hip_joint",
+    "RR_thigh_joint",
+    "RR_calf_joint"
+  ],
+  "settings": {
+    "seconds": 14.0,
+    "fps": 50,
+    "frequency": 1.6666666269302368,
+    "period_s": 0.6,
+    "duty": 0.72,
+    "command_dependent_clock": true,
+    "demonstrator": "Oct04_19-27-35_v30_gpu0_seed16_20261004_192731@37000,Oct04_19-27-35_v30_gpu1_seed17_20261004_192731@37000,Oct04_19-27-35_v30_gpu0_seed16_20261004_192731@36750,Oct04_19-27-35_v30_gpu1_seed17_20261004_192731@36750,Oct04_19-27-35_v30_gpu0_seed16_20261004_192731@36500,Oct04_19-27-35_v30_gpu1_seed17_20261004_192731@36500,Oct04_19-27-35_v30_gpu0_seed16_20261004_192731@36250,Oct04_19-27-35_v30_gpu1_seed17_20261004_192731@36250,Oct04_19-27-35_v30_gpu0_seed16_20261004_192731@36000,Oct04_19-27-35_v30_gpu1_seed17_20261004_192731@36000,Oct04_19-27-35_v30_gpu0_seed16_20261004_192731@35500,Oct04_19-27-35_v30_gpu1_seed17_20261004_192731@35500,Oct04_19-27-35_v30_gpu0_seed16_20261004_192731@35000,Oct04_19-27-35_v30_gpu1_seed17_20261004_192731@35000,Oct04_19-27-35_v30_gpu0_seed16_20261004_192731@34500,Oct04_19-27-35_v30_gpu1_seed17_20261004_192731@34500,Oct04_19-27-35_v30_gpu0_seed16_20261004_192731@34000,Oct04_19-27-35_v30_gpu1_seed17_20261004_192731@34000",
+    "minimum_foot_lift_mm": 5.0
+  },
+  "clips": [
+    {
+      "clip": "march",
+      "frames": 700,
+      "command": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "measured_velocity_m_s": [
+        -0.002,
+        -0.0005,
+        -0.0024
+      ],
+      "cadence_hz": 1.6667,
+      "tempo_hz": 1.6667,
+      "stance_ratio": 0.7018,
+      "foot_height_p95_mm": [
+        16.0,
+        14.6,
+        13.4,
+        9.3
+      ],
+      "liftoffs_per_foot": [
+        23,
+        24,
+        24,
+        17
+      ],
+      "diagonal_alternations": 46,
+      "rate_ratio_max": 1.373,
+      "rate_ratio_p95": 0.661,
+      "raw_peak_nm": 8.55,
+      "demonstrated_by": "Oct04_19-27-35_v30_gpu0_seed16_20261004_192731@37000",
+      "physically_executed": true
+    },
+    {
+      "clip": "forward",
+      "frames": 700,
+      "command": [
+        0.2493000030517578,
+        0.0,
+        0.0
+      ],
+      "measured_velocity_m_s": [
+        0.2493,
+        -0.0008,
+        -0.0
+      ],
+      "cadence_hz": 1.8149,
+      "tempo_hz": 1.7708,
+      "stance_ratio": 0.6789,
+      "foot_height_p95_mm": [
+        18.3,
+        22.3,
+        13.7,
+        10.7
+      ],
+      "liftoffs_per_foot": [
+        25,
+        24,
+        24,
+        24
+      ],
+      "diagonal_alternations": 48,
+      "rate_ratio_max": 2.592,
+      "rate_ratio_p95": 0.772,
+      "raw_peak_nm": 11.19,
+      "demonstrated_by": "Oct04_19-27-35_v30_gpu1_seed17_20261004_192731@35000",
+      "physically_executed": true
+    },
+    {
+      "clip": "backward",
+      "frames": 700,
+      "command": [
+        -0.18850000202655792,
+        0.0,
+        0.0
+      ],
+      "measured_velocity_m_s": [
+        -0.1885,
+        0.0036,
+        0.0035
+      ],
+      "cadence_hz": 1.8929,
+      "tempo_hz": 1.8929,
+      "stance_ratio": 0.6539,
+      "foot_height_p95_mm": [
+        17.9,
+        23.7,
+        20.6,
+        17.4
+      ],
+      "liftoffs_per_foot": [
+        27,
+        26,
+        26,
+        27
+      ],
+      "diagonal_alternations": 52,
+      "rate_ratio_max": 1.305,
+      "rate_ratio_p95": 0.765,
+      "raw_peak_nm": 10.65,
+      "demonstrated_by": "Oct04_19-27-35_v30_gpu0_seed16_20261004_192731@35500",
+      "physically_executed": true
+    },
+    {
+      "clip": "left",
+      "frames": 700,
+      "command": [
+        0.0,
+        0.10620000213384628,
+        0.0
+      ],
+      "measured_velocity_m_s": [
+        -0.0051,
+        0.1062,
+        -0.0018
+      ],
+      "cadence_hz": 3.0,
+      "tempo_hz": 3.0,
+      "stance_ratio": 0.6871,
+      "foot_height_p95_mm": [
+        7.2,
+        6.2,
+        8.9,
+        7.4
+      ],
+      "liftoffs_per_foot": [
+        8,
+        8,
+        21,
+        10
+      ],
+      "diagonal_alternations": 79,
+      "rate_ratio_max": 1.342,
+      "rate_ratio_p95": 0.529,
+      "raw_peak_nm": 8.85,
+      "demonstrated_by": "Oct04_19-27-35_v30_gpu0_seed16_20261004_192731@36250",
+      "physically_executed": true
+    },
+    {
+      "clip": "right",
+      "frames": 700,
+      "command": [
+        0.0,
+        -0.11710000038146973,
+        0.0
+      ],
+      "measured_velocity_m_s": [
+        0.0044,
+        -0.1171,
+        -0.0003
+      ],
+      "cadence_hz": 3.0,
+      "tempo_hz": 3.0,
+      "stance_ratio": 0.6979,
+      "foot_height_p95_mm": [
+        5.7,
+        10.3,
+        5.5,
+        7.3
+      ],
+      "liftoffs_per_foot": [
+        3,
+        20,
+        3,
+        9
+      ],
+      "diagonal_alternations": 84,
+      "rate_ratio_max": 1.362,
+      "rate_ratio_p95": 0.507,
+      "raw_peak_nm": 10.38,
+      "demonstrated_by": "Oct04_19-27-35_v30_gpu0_seed16_20261004_192731@36000",
+      "physically_executed": true
+    },
+    {
+      "clip": "turn_left",
+      "frames": 700,
+      "command": [
+        0.0,
+        0.0,
+        0.47609999775886536
+      ],
+      "measured_velocity_m_s": [
+        -0.0019,
+        0.0069,
+        0.4761
+      ],
+      "cadence_hz": 3.0,
+      "tempo_hz": 3.0,
+      "stance_ratio": 0.64,
+      "foot_height_p95_mm": [
+        11.4,
+        7.6,
+        9.0,
+        9.0
+      ],
+      "liftoffs_per_foot": [
+        25,
+        10,
+        15,
+        21
+      ],
+      "diagonal_alternations": 83,
+      "rate_ratio_max": 1.215,
+      "rate_ratio_p95": 0.523,
+      "raw_peak_nm": 10.41,
+      "demonstrated_by": "Oct04_19-27-35_v30_gpu0_seed16_20261004_192731@36750",
+      "physically_executed": true
+    },
+    {
+      "clip": "turn_right",
+      "frames": 700,
+      "command": [
+        0.0,
+        0.0,
+        -0.4562000036239624
+      ],
+      "measured_velocity_m_s": [
+        0.0009,
+        0.0285,
+        -0.4562
+      ],
+      "cadence_hz": 3.038,
+      "tempo_hz": 3.0,
+      "stance_ratio": 0.6582,
+      "foot_height_p95_mm": [
+        8.0,
+        9.8,
+        12.5,
+        8.0
+      ],
+      "liftoffs_per_foot": [
+        13,
+        17,
+        30,
+        12
+      ],
+      "diagonal_alternations": 80,
+      "rate_ratio_max": 1.431,
+      "rate_ratio_p95": 0.609,
+      "raw_peak_nm": 10.52,
+      "demonstrated_by": "Oct04_19-27-35_v30_gpu1_seed17_20261004_192731@36750",
+      "physically_executed": true
+    },
+    {
+      "clip": "forward_left",
+      "frames": 700,
+      "command": [
+        0.20170000195503235,
+        0.08420000225305557,
+        0.0
+      ],
+      "measured_velocity_m_s": [
+        0.2017,
+        0.0842,
+        -0.0007
+      ],
+      "cadence_hz": 3.0,
+      "tempo_hz": 3.0,
+      "stance_ratio": 0.6479,
+      "foot_height_p95_mm": [
+        10.9,
+        10.7,
+        7.1,
+        11.7
+      ],
+      "liftoffs_per_foot": [
+        22,
+        22,
+        4,
+        30
+      ],
+      "diagonal_alternations": 83,
+      "rate_ratio_max": 1.589,
+      "rate_ratio_p95": 0.625,
+      "raw_peak_nm": 10.71,
+      "demonstrated_by": "Oct04_19-27-35_v30_gpu0_seed16_20261004_192731@37000",
+      "physically_executed": true
+    },
+    {
+      "clip": "forward_right",
+      "frames": 700,
+      "command": [
+        0.18520000576972961,
+        -0.07980000227689743,
+        0.0
+      ],
+      "measured_velocity_m_s": [
+        0.1852,
+        -0.0798,
+        0.0084
+      ],
+      "cadence_hz": 2.9606,
+      "tempo_hz": 3.0,
+      "stance_ratio": 0.6854,
+      "foot_height_p95_mm": [
+        8.5,
+        7.5,
+        5.8,
+        6.0
+      ],
+      "liftoffs_per_foot": [
+        14,
+        11,
+        7,
+        4
+      ],
+      "diagonal_alternations": 80,
+      "rate_ratio_max": 1.551,
+      "rate_ratio_p95": 0.561,
+      "raw_peak_nm": 10.16,
+      "demonstrated_by": "Oct04_19-27-35_v30_gpu1_seed17_20261004_192731@36000",
+      "physically_executed": true
+    },
+    {
+      "clip": "combined",
+      "frames": 700,
+      "command": [
+        0.1454000025987625,
+        0.0471000000834465,
+        0.3151000142097473
+      ],
+      "measured_velocity_m_s": [
+        0.1454,
+        0.0471,
+        0.3151
+      ],
+      "cadence_hz": 3.0,
+      "tempo_hz": 3.0,
+      "stance_ratio": 0.6661,
+      "foot_height_p95_mm": [
+        8.9,
+        7.0,
+        9.0,
+        8.3
+      ],
+      "liftoffs_per_foot": [
+        13,
+        11,
+        16,
+        14
+      ],
+      "diagonal_alternations": 83,
+      "rate_ratio_max": 1.399,
+      "rate_ratio_p95": 0.576,
+      "raw_peak_nm": 10.93,
+      "demonstrated_by": "Oct04_19-27-35_v30_gpu0_seed16_20261004_192731@37000",
+      "physically_executed": true
+    }
+  ],
+  "feasibility_gate_passed": true,
+  "created": "2026-10-07T21:11:18"
+}
