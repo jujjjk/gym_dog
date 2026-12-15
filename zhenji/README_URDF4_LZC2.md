@@ -40,6 +40,24 @@ ros2 launch mydog_policy urdf4_lzc2_motion.launch.py \
 
 正式模式使能两板的 `0x3f` 掩码。每周期按最新对齐反馈推理一次，通过现有双分片 PREPARE、双 COMMIT 和 MCU 定时 CAN 下发。两板发送掩码与所选 12 颗电机的 TX 序号均匹配后推进动作历史。终止报告给出确认周期数、最后确认的两板掩码、最大主机控制耗时和最小主机 COMMIT 应答余量。该余量以主机收到提交应答的时间计算，板端调度时序仍需 NX 复测。
 
+## 纯本体模型接口
+
+仓库内第 4900 轮模型位于 `artifacts/urdf4_blind_4900/`，同目录保存训练配置和可续训检查点。在装好 Isaac Gym、MuJoCo 和 ONNX Runtime 的训练环境中，从仓库根目录运行以下命令即可同时播放两个平地仿真。
+
+```bash
+PYTHONPATH=unitree_rl_gym:rsl_rl:mujoko/urdf4_amp python tools/urdf4_amp/play_blind_4900.py
+```
+
+主动入口的 `mode:=blind` 使用 `model_dir` 指向外部导出目录，读取同目录的 `student.onnx` 与 `model_contract.json`。模型合同为 `urdf4_blind_v1`，图输入 `public_obs[1,900]`，输出 `action[1,12]`。模型文件与合同需来自同一次导出。可在装好部署包且已配置上述 `PYTHONPATH` 的终端离线检查导出目录，无需接入电机。
+
+```bash
+python3 -c 'from mydog_policy.urdf4_lzc2_blind import BlindOnnxPolicy; import sys; print(BlindOnnxPolicy(sys.argv[1]).contract["model_id"])' "$model_dir"
+```
+
+在标定文件中填入该导出的 `model_id`，沿用 12 路零位、方向、限位、IMU 安装旋转与偏置、零速启动姿态以及倾角保护。纯本体模式只订阅 `~/cmd_vel` 和 `~/stop`，可省略 `policy.state_topic`、`policy.state_skew_ms` 和 `policy.rough`。零速起步时依然核对标定站姿，低姿起立仅在仿真验证。
+
+每个周期按时间对齐的 IMU 和关节反馈、速度指令及上一拍已确认动作构成 45 维观测。最新帧放在最前，第一帧复制 20 次。双板确认后推进历史、动作和限速器状态。通信异常时执行现有 LIVE 保护逻辑。机上的推理路径只使用 NumPy 和 ONNX Runtime。
+
 ## 无标定时直接点动电机
 
 从现有接线记录确认物理电机的板上 ID，释放旧服务占用的 SPI。双板使用 LZC2 LIVE `0x01fe` 固件并处于 `DISARMED`。将机器人支撑好，为所选关节留出点动空间。两个终端均需 source 同一个 ROS 环境与安装目录，并配置上述 `PYTHONPATH`。

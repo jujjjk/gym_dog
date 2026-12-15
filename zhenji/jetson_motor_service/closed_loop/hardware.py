@@ -3,6 +3,7 @@
 The ioctl is owned by a disposable child: a blocked kernel cannot stall the
 control thread. MCU and motor watchdogs remain necessary if the child hangs.
 """
+from concurrent.futures import ThreadPoolExecutor
 import gc
 import multiprocessing as mp
 import os
@@ -35,26 +36,36 @@ def realtime(cpu,priority):
     except Exception:applied.append('SCHED_OTHER')
     return '+'.join(applied)
 
-def _exchange(command, devices, gap_s):
-    if isinstance(command, dict):
-        frames = command['frames']
-        previous = None
-        answers = []
-        for board, data in frames:
-            start = time.monotonic_ns()
-            answer = bytes(devices[board].xfer2(list(data)))
-            end = time.monotonic_ns()
-            if previous is not None:
-                answers.append((answer, *previous, end))
-            previous = (start, end)
-            time.sleep(gap_s)
-        board, data = frames[-1]
-        request = Frame.unpack(data)
-        poll = frame(6, board, session=request.session, seq=request.seq).pack()
-        answer = bytes(devices[board].xfer2(list(poll)))
-        answers.append((answer, *previous, time.monotonic_ns()))
+def _exchange_batch(frames, devices, gap_s):
+    previous = None
+    answers = []
+    for board, data in frames:
+        start = time.monotonic_ns()
+        answer = bytes(devices[board].xfer2(list(data)))
+        end = time.monotonic_ns()
+        if previous is not None:
+            answers.append((answer, *previous, end))
+        previous = (start, end)
         time.sleep(gap_s)
-        return answers
+    board, data = frames[-1]
+    request = Frame.unpack(data)
+    poll = frame(6, board, session=request.session, seq=request.seq).pack()
+    answer = bytes(devices[board].xfer2(list(poll)))
+    answers.append((answer, *previous, time.monotonic_ns()))
+    time.sleep(gap_s)
+    return answers
+
+
+def _exchange(command, devices, gap_s, pool=None):
+    if isinstance(command, dict):
+        if 'parallel' in command:
+            batches = command['parallel']
+            if pool is not None and len(batches) > 1:
+                futures = {b: pool.submit(_exchange_batch, frames, devices, gap_s)
+                           for b, frames in batches.items()}
+                return {b: fut.result() for b, fut in futures.items()}
+            return {b: _exchange_batch(frames, devices, gap_s) for b, frames in batches.items()}
+        return _exchange_batch(command['frames'], devices, gap_s)
 
     board, data, poll, sync_offset = command
     device = devices[board]
@@ -101,7 +112,7 @@ def _emergency_writes(devices, operation, token, gap_s, reply):
 
 
 def _worker(connection,emergency_reply,speed,gap_us):
-    devices={};lock=None
+    devices={};lock=None;pool=None
     # 父进程捕获 Ctrl+C 并发 STOP，避免前台进程组同时中断独占 SPI 工作进程。
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     gc.disable() # No cyclic objects in flat SPI loop; avoids 0.5-1 ms GC pauses during SYNC timestamping.
@@ -112,6 +123,7 @@ def _worker(connection,emergency_reply,speed,gap_us):
         lock=claim_devices()
         for board,bus in ((0xa1,0),(0xb1,1)):
             d=spidev.SpiDev();d.open(bus,0);d.mode=0;d.bits_per_word=8;d.max_speed_hz=speed;devices[board]=d
+        pool=ThreadPoolExecutor(max_workers=2)
         time.sleep(.08) # allow slave partial-frame recovery before handshake
         connection.send(('ready',None))
         gap_s=gap_us/1e6
@@ -128,7 +140,7 @@ def _worker(connection,emergency_reply,speed,gap_us):
                 connection.send(('error','SPI worker restricted to emergency requests'))
                 continue
             try:
-                result=_exchange(command,devices,gap_s)
+                result=_exchange(command,devices,gap_s,pool)
             except OSError as exc:
                 # 普通 ioctl 失败后保留当前独占工作进程，只允许向两板发保护。
                 restricted=True
@@ -139,13 +151,14 @@ def _worker(connection,emergency_reply,speed,gap_us):
         try:connection.send(('error',repr(exc)))
         except Exception:pass
     finally:
+        if pool is not None:pool.shutdown(wait=False)
         for d in devices.values():d.close()
         if lock:lock.close()
         connection.close()
         emergency_reply.close()
 
 class SpiProcess:
-    def __init__(self,*,speed_hz=10_000_000,gap_us=80,timeout=.015):
+    def __init__(self,*,speed_hz=10_000_000,gap_us=80,timeout=.050):
         if not 100_000<=speed_hz<=10_000_000 or not 50<=gap_us<=1000:raise ValueError('SPI configuration')
         ctx=mp.get_context('spawn');self.parent,child=ctx.Pipe();self.timeout=timeout
         self.emergency_rx,emergency_tx=ctx.Pipe(duplex=False)
@@ -192,6 +205,27 @@ class SpiProcess:
             if status!='ok':raise OSError(values)
             if len(values)!=len(frames):raise RuntimeError('incomplete SPI batch')
             return [self._decode(f,*value) for f,value in zip(frames,values)]
+        except (Exception,KeyboardInterrupt):
+            self.failed=True;raise
+
+    def rpc_parallel(self,batches):
+        norm={b:tuple(fs) for b,fs in batches.items() if fs}
+        if not norm:raise ValueError('at least one board batch required')
+        for b,fs in norm.items():
+            if not 1<=len(fs)<=6 or any(f.board!=b for f in fs):
+                raise ValueError('one-board batch of 1..6 frames required')
+        if self.failed:raise RuntimeError('SPI fault latched')
+        try:
+            self.parent.send({'parallel':{b:[(f.board,f.pack()) for f in fs] for b,fs in norm.items()}})
+            if not self.parent.poll(self.timeout):raise TimeoutError('SPI parallel batch deadline')
+            status,values=self.parent.recv()
+            if status!='ok':raise OSError(values)
+            out={}
+            for b,fs in norm.items():
+                bvals=values[b]
+                if len(bvals)!=len(fs):raise RuntimeError('incomplete SPI batch')
+                out[b]=[self._decode(f,*value) for f,value in zip(fs,bvals)]
+            return out
         except (Exception,KeyboardInterrupt):
             self.failed=True;raise
 

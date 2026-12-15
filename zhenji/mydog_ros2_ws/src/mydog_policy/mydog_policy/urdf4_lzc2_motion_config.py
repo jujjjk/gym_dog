@@ -1,5 +1,5 @@
 # Copyright (c) 2026-2027 zh
-"""读取 URDF4 实机电机映射、工作范围及采样限制。"""
+"""读取 URDF4 实机电机映射、工作范围、自主起立与采样限制。"""
 
 import json
 from pathlib import Path
@@ -7,6 +7,7 @@ from pathlib import Path
 import numpy as np
 from closed_loop.protocol import IDS
 
+from .urdf4_lzc2_direction import DirectionCorrectorConfig
 from .urdf4_lzc2_estimator import DEFAULT_ONBOARD_ESTIMATOR_CONFIG, OnboardStateEstimator
 
 
@@ -30,7 +31,7 @@ DEFAULT_STAND_UP_CONFIG = {
     "hip_first_fraction": 0.40,   # STAND_PREP 前 40% 先收髋并抬大臂向后背展，后 60% 小腿下摆落足
     "hold_s": 0.5,                # 站稳判据连续满足的时间
     "settle_joint_speed_rad_s": 0.3,
-    "use_nominal_stand_target": True,  # True: 目标为 default + scale*stand_action（含重力补偿，支撑更足且切 ONNX 零跳变）
+    "use_nominal_stand_target": True,  # True 且合同含 stand_action 时采用 default + scale*stand_action；否则采用 default
     "kp": None,                   # 起立/保姿阶段可选独立 Kp（推荐 55.0）；null 则沿用顶层 kp
     "kd": None,                   # 起立/保姿阶段可选独立 Kd（推荐 2.8，高阻尼防弹跳带飞）；null 则沿用顶层 kd
     "auto_start_policy": False,   # False: 站稳后等待 ~/start_policy 再切 ONNX
@@ -65,7 +66,8 @@ class MotionProfile:
             raise ValueError('Calibration must include each of the twelve motor IDs exactly once')
         by_id = {motor: motors[f'0x{motor:02X}'] for motor in MOTOR_IDS}
         self.motor_ids = MOTOR_IDS
-        if mode == 'policy':
+        self.direction_corrector = None
+        if mode in ('policy', 'blind'):
             spec = data['policy']
             by_joint = {m['joint']: motor for motor, m in by_id.items()}
             if len(by_joint) != len(MOTOR_IDS) or set(by_joint) != set(model_contract['joint_order']):
@@ -77,35 +79,50 @@ class MotionProfile:
                 raise ValueError('Invalid calibrated joint sign or zero angle')
             self.imu_mount_deg = self._vector(spec['imu_mount_rpy_deg'], 3)
             self.gyro_bias = self._vector(spec['imu_gyro_bias_rad_s'], 3)
-            raw_source = spec.get('state_source')
-            if raw_source is None:
-                raw_source = 'topic' if spec.get('state_topic') else 'onboard'
-            if raw_source not in ('onboard', 'topic'):
-                raise ValueError('policy.state_source must be "onboard" or "topic"')
-            self.state_source = raw_source
-            if self.state_source == 'topic':
-                self.state_topic = spec['state_topic']
-                if not isinstance(self.state_topic, str) or not self.state_topic.startswith('/') or len(self.state_topic) < 2:
-                    raise ValueError('Use the commissioned estimator absolute ROS topic')
-                self.state_skew_ns = int(float(spec['state_skew_ms']) * 1.e6)
-                if not 0 < self.state_skew_ns <= 20_000_000:
-                    raise ValueError('Invalid policy state skew window')
-                self.onboard_estimator = None
-            else:
+            if mode == 'blind':
+                self.state_source = 'proprioceptive'
                 self.state_topic = ''
                 self.state_skew_ns = 0
-                estimator_cfg = dict(DEFAULT_ONBOARD_ESTIMATOR_CONFIG)
-                overrides = spec.get('onboard_estimator')
-                if overrides is not None:
-                    if not isinstance(overrides, dict):
-                        raise ValueError('policy.onboard_estimator must be a JSON object')
-                    unknown = set(overrides) - set(DEFAULT_ONBOARD_ESTIMATOR_CONFIG)
-                    if unknown:
-                        raise ValueError(f'Unknown onboard_estimator parameters: {sorted(unknown)}')
-                    estimator_cfg.update(overrides)
-                # Eagerly validate estimator parameters before touching SPI.
-                OnboardStateEstimator(**estimator_cfg)
-                self.onboard_estimator = estimator_cfg
+                self.onboard_estimator = None
+                self.rough = False
+                raw_dc = spec.get('direction_corrector')
+                if raw_dc is not None:
+                    if not isinstance(raw_dc, dict):
+                        raise ValueError('policy.direction_corrector must be a JSON object')
+                    self.direction_corrector = DirectionCorrectorConfig.from_dict(raw_dc)
+            else:
+                raw_source = spec.get('state_source')
+                if raw_source is None:
+                    raw_source = 'topic' if spec.get('state_topic') else 'onboard'
+                if raw_source not in ('onboard', 'topic'):
+                    raise ValueError('policy.state_source must be "onboard" or "topic"')
+                self.state_source = raw_source
+                if self.state_source == 'topic':
+                    self.state_topic = spec['state_topic']
+                    if not isinstance(self.state_topic, str) or not self.state_topic.startswith('/') or len(self.state_topic) < 2:
+                        raise ValueError('Use the commissioned estimator absolute ROS topic')
+                    self.state_skew_ns = int(float(spec['state_skew_ms']) * 1.e6)
+                    if not 0 < self.state_skew_ns <= 20_000_000:
+                        raise ValueError('Invalid policy state skew window')
+                    self.onboard_estimator = None
+                else:
+                    self.state_topic = ''
+                    self.state_skew_ns = 0
+                    estimator_cfg = dict(DEFAULT_ONBOARD_ESTIMATOR_CONFIG)
+                    overrides = spec.get('onboard_estimator')
+                    if overrides is not None:
+                        if not isinstance(overrides, dict):
+                            raise ValueError('policy.onboard_estimator must be a JSON object')
+                        unknown = set(overrides) - set(DEFAULT_ONBOARD_ESTIMATOR_CONFIG)
+                        if unknown:
+                            raise ValueError(f'Unknown onboard_estimator parameters: {sorted(unknown)}')
+                        estimator_cfg.update(overrides)
+                    # Eagerly validate estimator parameters before touching SPI.
+                    OnboardStateEstimator(**estimator_cfg)
+                    self.onboard_estimator = estimator_cfg
+                if type(spec['rough']) is not bool:
+                    raise ValueError('Invalid policy tilt, start tolerance, or terrain flag')
+                self.rough = spec['rough']
             self.command_min = self._vector(spec['command_min'], 3)
             self.command_max = self._vector(spec['command_max'], 3)
             ranges = model_contract['training_settings']['commands']['ranges']
@@ -116,10 +133,8 @@ class MotionProfile:
                 raise ValueError('Policy command range must contain zero and fit the training envelope')
             self.max_tilt_rad = float(spec['max_tilt_rad'])
             self.start_tolerance_rad = float(spec['start_tolerance_rad'])
-            if not (0 < self.max_tilt_rad < np.pi / 2 and 0 < self.start_tolerance_rad <= .25
-                    and type(spec['rough']) is bool):
+            if not (0 < self.max_tilt_rad < np.pi / 2 and 0 < self.start_tolerance_rad <= .25):
                 raise ValueError('Invalid policy tilt, start tolerance, or terrain flag')
-            self.rough = spec['rough']
         self.lower = self._vector([by_id[i]['minimum_rad'] for i in self.motor_ids], 12)
         self.upper = self._vector([by_id[i]['maximum_rad'] for i in self.motor_ids], 12)
         self.speed = self._vector([by_id[i]['max_speed_rad_s'] for i in self.motor_ids], 12)
@@ -131,7 +146,7 @@ class MotionProfile:
         self.command_timeout_ns = int(float(data['command_timeout_ms']) * 1.e6)
         if not 20_000_000 <= self.command_timeout_ns <= 500_000_000:
             raise ValueError('Command timeout must be between 20 and 500 ms')
-        if mode == 'policy':
+        if mode in ('policy', 'blind'):
             self._parse_stand_up(spec, model_contract)
 
     def _parse_stand_up(self, spec, model_contract):
@@ -168,7 +183,7 @@ class MotionProfile:
             raise ValueError('Invalid stand_up durations, gains, hip fraction, hold time, or settle speed')
         order = model_contract['joint_order']
         default = np.array([model_contract['default_joint_angles'][name] for name in order], dtype=np.float32)
-        if self.stand_use_nominal_target:
+        if self.stand_use_nominal_target and 'stand_action' in model_contract:
             scales = np.array([model_contract['control']['action_scale_by_joint'][n.split('_')[1]] for n in order],
                               dtype=np.float32)
             stand_action = np.asarray(model_contract['stand_action'], dtype=np.float32)

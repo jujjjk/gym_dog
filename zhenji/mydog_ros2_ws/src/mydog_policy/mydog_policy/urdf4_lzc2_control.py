@@ -31,10 +31,17 @@ _MAX_INFERENCE_HOLD_STEPS = 3
 def _policy_worker_main(conn, model_path, contract_path, rough):
     """Run TransitionRuntime + OnnxPolicy in an isolated OS process (zero GIL contention with SPI)."""
     try:
+        import os
         import torch
         from .urdf4_lzc2_onnx import OnnxPolicy
         from .urdf4_lzc2_runtime import TransitionRuntime, TransitionSensors
 
+        ncpu = os.cpu_count() or 0
+        if ncpu >= 6 and hasattr(os, 'sched_setaffinity'):
+            try:
+                os.sched_setaffinity(0, set(range(ncpu - 2, ncpu)))
+            except OSError:
+                pass
         torch.set_num_threads(1)
         policy = OnnxPolicy(model_path, contract_path)
         runtime = None
@@ -348,7 +355,10 @@ class PolicyControl:
         if self._inference_proc is not None:
             self._inference_proc.shutdown(wait=True)
         if self._inference_pool is not None:
-            self._inference_pool.shutdown(wait=True, cancel_futures=True)
+            try:
+                self._inference_pool.shutdown(wait=True, cancel_futures=True)
+            except TypeError:
+                self._inference_pool.shutdown(wait=True)
 
     def _read_command(self):
         profile = self.profile
@@ -357,7 +367,7 @@ class PolicyControl:
         else:
             cmd = self.inputs.current_command(profile.command_timeout_ns)
         if not np.all((profile.command_min <= cmd) & (cmd <= profile.command_max)):
-            raise ValueError('Velocity request outside the calibrated command envelope')
+            cmd = np.clip(cmd, profile.command_min, profile.command_max)
         return cmd
 
     def _read_imu_and_motors(self, observed, latest):

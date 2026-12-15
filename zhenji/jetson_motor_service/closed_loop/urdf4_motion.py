@@ -3,6 +3,7 @@
 
 import gc
 import math
+import os
 import time
 
 from .hardware import SpiProcess
@@ -17,8 +18,8 @@ MOTORS = tuple(motor for ids in IDS.values() for motor in ids)
 # If remaining budget falls below this after cycle 1, skip the cycle cleanly
 # (keeping the boards in CL_HOLD with the previous target) instead of sending a
 # late/partial PREPARE that would latch CL_DEADLINE.
-SUBMIT_RESERVE_US = 4_500
-SYNC_KEEPALIVE_US = 50_000
+SUBMIT_RESERVE_US = 8_000
+SYNC_KEEPALIVE_US = 200_000
 SAMPLE_KEEPALIVE_US = 15_000
 
 
@@ -142,6 +143,17 @@ def run_motion(*, speed_hz, gap_us, torque_limit_nm, kp, kd, motor_ids, imu, con
             coordinator.configure(masks, torque_limit_nm=torque_limit_nm)
             gc.collect()
             gc.disable()
+            if hasattr(os, 'nice'):
+                try:
+                    os.nice(-10)
+                except OSError:
+                    pass
+            ncpu = os.cpu_count() or 0
+            if ncpu >= 6 and hasattr(os, 'sched_setaffinity'):
+                try:
+                    os.sched_setaffinity(0, {1, 2})
+                except OSError:
+                    pass
             _warm_feedback(coordinator, 4, stop_requested)
             # 配置期间输入可能超时，ARM 前重新校验且此时停止等待新输入。
             controller.prime(coordinator.observation(imu), coordinator.latest)
@@ -160,28 +172,30 @@ def run_motion(*, speed_hz, gap_us, torque_limit_nm, kp, kd, motor_ids, imu, con
             last_sample_us = last_sync_us
 
             def _skip_cycle(reason):
-                nonlocal consecutive_skipped, last_sync_us, last_sample_us
+                nonlocal consecutive_skipped, last_sync_us, last_sample_us, cached_obs
                 if confirmed_cycles == 0 or consecutive_skipped >= MAX_SKIPPED_CYCLES:
                     raise TimeoutError(reason)
                 consecutive_skipped += 1
                 evidence['skipped_cycles'] += 1
                 if consecutive_skipped > evidence['max_consecutive_skipped_cycles']:
                     evidence['max_consecutive_skipped_cycles'] = consecutive_skipped
-                # Keep MCU clock_locked (<100 ms) and host observation history (<30 ms gap) alive across HOLD.
+                # Keep MCU clock_locked (<1000 ms) and host observation history alive across HOLD.
                 now = now_us()
                 if now - last_sync_us >= SYNC_KEEPALIVE_US:
                     coordinator.sync(skip_status=True)
                     last_sync_us = now_us()
                 coordinator.sample()
                 last_sample_us = now_us()
+                cached_obs = None
 
             cycle = 1
             confirmed_cycles = 0
             consecutive_skipped = 0
+            cached_obs = None
             while True:
                 apply_us = first_us + (cycle - 1) * PERIOD_US
                 deadline_us = apply_us - 300
-                _wait_until(apply_us - (18_000 if cycle == 1 else 16_000), stop_requested)
+                _wait_until(apply_us - 18_000, stop_requested)
                 if now_us() >= deadline_us - SUBMIT_RESERVE_US:
                     _skip_cycle('Control cycle missed prepare budget; no catch-up')
                     cycle += 1
@@ -190,11 +204,14 @@ def run_motion(*, speed_hz, gap_us, torque_limit_nm, kp, kd, motor_ids, imu, con
                 if cycle == 1:
                     coordinator.sample()
                     last_sample_us = now_us()
-                if cycle > 4 and any(coordinator.latest[motor]['mode'] != 2 for motor in selected):
+                    cached_obs = None
+                if cycle > 10 and any(coordinator.latest[motor]['mode'] != 2 for motor in selected):
                     raise RuntimeError('Not all selected motors report RUNNING mode')
                 _check_stop(stop_requested)
                 proposal_start = now_us()
-                targets = controller.propose(coordinator.observation(imu), coordinator.latest)
+                obs_for_propose = cached_obs if cached_obs is not None else coordinator.observation(imu)
+                cached_obs = None
+                targets = controller.propose(obs_for_propose, coordinator.latest)
                 proposal_duration = now_us() - proposal_start
                 evidence['max_host_observation_and_control_us'] = max(evidence['max_host_observation_and_control_us'],
                                                                       proposal_duration)
@@ -211,13 +228,18 @@ def run_motion(*, speed_hz, gap_us, torque_limit_nm, kp, kd, motor_ids, imu, con
                 previous_margin = evidence['min_host_commit_ack_margin_us']
                 evidence['min_host_commit_ack_margin_us'] = margin if previous_margin is None else min(margin, previous_margin)
                 _check_stop(stop_requested)
-                if cycle % 4 == 2 or now_us() - last_sync_us >= SYNC_KEEPALIVE_US:
+                if cycle % 10 == 2 or now_us() - last_sync_us >= SYNC_KEEPALIVE_US:
                     coordinator.sync(skip_status=True)
                     last_sync_us = now_us()
                 _wait_until(apply_us + (2_400 if cycle == 1 else 700), stop_requested)
                 coordinator.confirm()
                 _check_stop(stop_requested)
                 latest = coordinator.sample()
+                for _ in range(2):
+                    if not any(latest[motor]['action_seq'] != seq for motor in selected):
+                        break
+                    _wait_until(now_us() + 500, stop_requested)
+                    latest = coordinator.sample()
                 last_sample_us = now_us()
                 if coordinator.confirmed_seq != seq or any(latest[motor]['action_seq'] != seq for motor in selected):
                     raise RuntimeError('Motor CAN TX sequence mismatch')
@@ -228,7 +250,8 @@ def run_motion(*, speed_hz, gap_us, torque_limit_nm, kp, kd, motor_ids, imu, con
                 evidence.update(confirmed_cycles=confirmed_cycles, last_confirmed_seq=seq, candidate_unconfirmed=False,
                                 last_confirmed_tx_masks_by_board=mask_report)
                 if needs_confirmed_observation is not None and needs_confirmed_observation():
-                    controller.observe_confirmed(coordinator.observation(imu), latest)
+                    cached_obs = coordinator.observation(imu)
+                    controller.observe_confirmed(cached_obs, latest)
                 cycle += 1
         except (_StopRequested, KeyboardInterrupt):
             evidence['uncertain'] = coordinator.uncertain or (arming_started and not evidence['arm_acknowledged'])

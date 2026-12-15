@@ -1,5 +1,5 @@
 # Copyright (c) 2026-2027 zh
-"""运行 URDF4 实机主动位置控制或全向策略。"""
+"""运行 URDF4 实机主动位置控制或全向策略（新版 50 us 双板 SPI 通信栈）。"""
 
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, RegisterEventHandler
@@ -16,9 +16,9 @@ def require_success(event, _context):
 
 def generate_launch_description():
     arguments = {
-        'enable_motion': ('false', bool), 'mode': ('policy', str), 'profile': ('', str),
-        'motor_id': ('', str), 'jog_travel_rad': ('0.05', float),
-        'speed_hz': ('10000000', int), 'gap_us': ('80', int), 'imu_device': ('/dev/myimu', str),
+        'enable_motion': ('false', bool), 'mode': ('policy', str), 'profile': ('', str), 'model_dir': ('', str),
+        'direction_corrector': ('', str), 'motor_id': ('', str), 'jog_travel_rad': ('0.05', float),
+        'speed_hz': ('10000000', int), 'gap_us': ('50', int), 'imu_device': ('/dev/myimu', str),
         'ready_timeout_s': ('10.0', float),
     }
     driver = Node(package='mydog_policy', executable='mydog_urdf4_lzc2_motion', output='screen', parameters=[{

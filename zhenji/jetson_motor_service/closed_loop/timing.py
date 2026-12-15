@@ -73,10 +73,23 @@ class ClockMapper:
     def estimate(self, now_us):
         if len(self.samples) < 4 or not self.samples[-1][0] <= now_us <= self.samples[-1][0]+self.ttl_us:
             raise RuntimeError('insufficient or expired clock evidence')
-        lower, upper = -float('inf'),float('inf')
-        for stamp, lo, hi in self.samples:
-            growth = (now_us-stamp)*self.drift_ppm/1e6
-            lower, upper = max(lower,lo-growth),min(upper,hi+growth)
+        samples = list(self.samples)
+        lower, upper = -float('inf'), float('inf')
+        while len(samples) >= 4:
+            lower, upper = -float('inf'), float('inf')
+            for stamp, lo, hi in samples:
+                growth = (now_us-stamp)*self.drift_ppm/1e6
+                lower, upper = max(lower,lo-growth),min(upper,hi+growth)
+            if lower <= upper:
+                break
+            samples.pop(0)
+        if lower > upper and (lower - upper) <= 500.0:
+            recent = list(self.samples)[-4:]
+            mids = sorted((lo + hi) / 2 for _, lo, hi in recent)
+            med = mids[len(mids) // 2]
+            inliers = sorted(recent, key=lambda s: abs((s[1] + s[2]) / 2 - med))[:3]
+            lower = min(lo - (now_us - st) * self.drift_ppm / 1e6 for st, lo, hi in inliers)
+            upper = max(hi + (now_us - st) * self.drift_ppm / 1e6 for st, lo, hi in inliers)
         if lower > upper or (upper-lower)/2 > self.max_error_us:
             raise RuntimeError('clock inconsistent or uncertainty exceeds budget')
         return ClockEstimate((lower+upper)/2,(upper-lower)/2,now_us,

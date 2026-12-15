@@ -1,5 +1,5 @@
 # Copyright (c) 2026-2027 zh
-"""启动 LZC2 主动电机控制，接收关节目标或全向运动指令。"""
+"""启动 LZC2 主动电机控制，接收关节目标或全向运动指令（支持 policy 与 blind 纯本体模式 + 自主起立）。"""
 
 from contextlib import ExitStack
 import json
@@ -73,24 +73,25 @@ def main():
 
     try:
         params = node.declare_parameters('', [
-            ('enable_motion', False), ('mode', 'policy'), ('profile', ''), ('motor_id', ''), ('jog_travel_rad', .05),
-            ('speed_hz', 10_000_000), ('gap_us', 80), ('imu_device', '/dev/myimu'), ('ready_timeout_s', 10.),
+            ('enable_motion', False), ('mode', 'policy'), ('profile', ''), ('model_dir', ''),
+            ('direction_corrector', ''), ('motor_id', ''), ('jog_travel_rad', .05),
+            ('speed_hz', 10_000_000), ('gap_us', 50), ('imu_device', '/dev/myimu'), ('ready_timeout_s', 10.),
         ])
         options = {parameter.name: parameter.value for parameter in params}
         if not options['enable_motion']:
             raise PermissionError('Set enable_motion:=true to start the active motor node')
         mode = options['mode']
-        if mode not in ('jog', 'joint', 'policy'):
-            raise ValueError('Active mode must be jog, joint, or policy')
+        if mode not in ('jog', 'joint', 'policy', 'blind'):
+            raise ValueError('Active mode must be jog, joint, policy, or blind')
+        if (mode == 'blind') != bool(options['model_dir']):
+            raise ValueError('Only blind mode takes a model_dir, and it is required')
         if mode != 'jog' and not options['profile']:
-            raise ValueError('Joint and policy modes require the measured robot profile')
+            raise ValueError('Joint, policy and blind modes require the measured robot profile')
 
         from closed_loop.urdf4_motion import MotionFault, run_motion
         from .urdf4_lzc2_control import JogControl, JointControl, MotionInputs, PolicyControl
         from .urdf4_lzc2_motion_config import MOTOR_IDS, MotionProfile
 
-        models = Path(get_package_share_directory('mydog_policy')) / 'models' / 'urdf4_lzc2'
-        contract_path = models / 'model_contract.json'
         inputs = MotionInputs()
         state_topic = ''
         if mode == 'jog':
@@ -100,7 +101,16 @@ def main():
             controller = JogControl(motor_ids[0], inputs, options['jog_travel_rad'])
             kp, kd, torque_limit = 3., .15, 1.
         else:
-            profile = MotionProfile(options['profile'], mode, json.loads(contract_path.read_text()))
+            if mode == 'blind':
+                from .urdf4_lzc2_blind import BlindControl, BlindOnnxPolicy
+
+                policy = BlindOnnxPolicy(options['model_dir'])
+                contract = policy.contract
+            else:
+                models = Path(get_package_share_directory('mydog_policy')) / 'models' / 'urdf4_lzc2'
+                contract_path = models / 'model_contract.json'
+                contract = json.loads(contract_path.read_text())
+            profile = MotionProfile(options['profile'], mode, contract)
             motor_ids = profile.motor_ids
             kp, kd, torque_limit = profile.kp, profile.kd, profile.torque_limit_nm
             if mode == 'policy':
@@ -111,14 +121,29 @@ def main():
             imu = None
             if mode == 'joint':
                 controller = JointControl(profile, inputs)
-            elif mode == 'policy':
-                import torch
+            elif mode in ('policy', 'blind'):
                 from closed_loop.bench_io import ImuReader
-                from .urdf4_lzc2_onnx import OnnxPolicy
 
-                torch.set_num_threads(1)
-                policy = OnnxPolicy(models / 'student.onnx', contract_path)
-                controller = PolicyControl(profile, inputs, policy)
+                if mode == 'blind':
+                    from .urdf4_lzc2_direction import DirectionCorrectorConfig
+
+                    dc_opt = str(options['direction_corrector']).strip()
+                    if not dc_opt:
+                        dc_cfg = profile.direction_corrector
+                    elif dc_opt.lower() in ('off', 'false', '0', 'none'):
+                        dc_cfg = DirectionCorrectorConfig(enabled=False)
+                    elif dc_opt.lower() in ('on', 'true', '1', 'default'):
+                        dc_cfg = DirectionCorrectorConfig(enabled=True)
+                    else:
+                        dc_cfg = DirectionCorrectorConfig.from_json(Path(dc_opt))
+                    controller = BlindControl(profile, inputs, policy, direction_corrector=dc_cfg)
+                else:
+                    import torch
+                    from .urdf4_lzc2_onnx import OnnxPolicy
+
+                    torch.set_num_threads(1)
+                    policy = OnnxPolicy(models / 'student.onnx', contract_path)
+                    controller = PolicyControl(profile, inputs, policy)
                 resources.callback(controller.close)
                 imu = ImuReader(options['imu_device'])
                 resources.callback(imu.close)
@@ -129,9 +154,15 @@ def main():
                     if profile.stand_up_enabled
                     else ''
                 )
+                dc_desc = (
+                    f'enabled(kp_yaw={controller.corrector.cfg.kp_yaw}, ki_yaw={controller.corrector.cfg.ki_yaw})'
+                    if (mode == 'blind' and controller.corrector is not None and controller.corrector.cfg.enabled)
+                    else 'disabled'
+                )
                 node.get_logger().info(
                     f'ONNX policy verified: {policy.model_sha256}. All twelve policy joints mapped. '
-                    f'State source: {profile.state_source}. Timeout action: {profile.command_timeout_action}.{stand_hint}'
+                    f'State source: {profile.state_source}. Timeout action: {profile.command_timeout_action}. '
+                    f'Direction corrector: {dc_desc}.{stand_hint}'
                 )
             callbacks = Thread(target=spin, name='urdf4-ros-input', daemon=True)
             callbacks.start()

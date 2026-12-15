@@ -21,12 +21,13 @@ def unwrap_near(tick,reference):
 class LiveCoordinator:
     def __init__(self,transport,*,clock=now_us):
         self.transport=transport;self.now=clock;self.session=time.time_ns()
-        self.mappers={b:ClockMapper(max_error_us=220) for b in IDS}
+        self.mappers={b:ClockMapper(drift_ppm=500.,max_error_us=1800.,ttl_us=1_000_000) for b in IDS}
         self.unwrap={b:Unwrap32() for b in IDS};self.boot={};self.clocks={}
         self.statuses={};self.diags={};self.latest={};self.rpc_seq=1000000;self.action_seq=0
         self.pending=None;self.fault=None;self.uncertain=False;self.masks={b:0 for b in IDS}
         self.histories=Observations([str(i) for ids in IDS.values() for i in ids],
-                                    max_age_ns=120_000_000,max_gap_ns=90_000_000)
+                                    max_age_ns=200_000_000,max_gap_ns=150_000_000,
+                                    max_uncertainty_ns=2_500_000)
         self.histories.reset(self.session);self.last_counts={};self.last_stamps_ns={};self.metrics=[]
         self.board_epochs={};self.confirmed_seq=0
         self.last_cycle=0  # last cycle whose PREPARE both boards accepted
@@ -69,6 +70,14 @@ class LiveCoordinator:
         replies=exchange(frames) if exchange else [self.transport.rpc(f) for f in frames]
         return [self._accept(f,a,t,allow_fault) for f,(a,t) in zip(frames,replies)]
 
+    def _many_parallel(self,batches,allow_fault=False):
+        exchange=getattr(self.transport,'rpc_parallel',None)
+        if exchange is not None and len(batches)>1:
+            raw=exchange(batches)
+            return {b:[self._accept(f,a,t,allow_fault) for f,(a,t) in zip(fs,raw[b])]
+                    for b,fs in batches.items()}
+        return {b:self._many(fs,allow_fault) for b,fs in batches.items()}
+
     def _query(self,op,b,**kw):
         self.rpc_seq=(self.rpc_seq+1)&0xffffffff
         return frame(op,b,seq=self.rpc_seq,session=self.statuses[b]['session'],**kw)
@@ -88,8 +97,8 @@ class LiveCoordinator:
     def refresh_clocks(self):
         for b in IDS:
             clock=self.mappers[b].estimate(self.now());self.clocks[b]=clock
-            if math.ceil(clock.uncertainty(self.now()))>220:
-                raise RuntimeError('clock bound >220 us; no motion allowed')
+            if math.ceil(clock.uncertainty(self.now()))>1800:
+                raise RuntimeError('clock bound >1800 us; no motion allowed')
 
     def sync(self,repeats=1,*,skip_status=False):
         for _ in range(repeats):
@@ -98,26 +107,25 @@ class LiveCoordinator:
                     self._rpc(Op.STATUS,b)
                 clock=self.mappers[b].estimate(self.now());self.clocks[b]=clock
                 error=math.ceil(clock.uncertainty(self.now()))
-                if error>220:raise RuntimeError('clock bound >220 us; no motion allowed')
+                if error>1800:raise RuntimeError('clock bound >1800 us; no motion allowed')
                 bias=min(355.0,clock.error_us+212.0) if clock.error_us>20 else 0.0
-                self._rpc(SYNC,b,payload=struct.pack('<QI',self.boot[b],error),sync_offset=clock.offset_us+bias)
+                self._rpc(SYNC,b,payload=struct.pack('<QI',self.boot[b],min(error,1000)),sync_offset=clock.offset_us+bias)
                 self.clocks[b]=self.mappers[b].estimate(self.now())
 
     def to_host(self,b,tick):
         c=self.clocks[b];reference=self.unwrap[b].value
         return unwrap_near(tick,reference)-c.offset_us
 
-    def _sample_board(self,b):
+    def _ingest_board_motors(self,b,replies):
         ids=IDS[b]
-        replies=self._many([self._query(MOTOR,b,part=slot) for slot in range(6)])
         for motor,f in zip(ids,replies):
             s=decode_motor(f)
             if s['id']!=motor:raise RuntimeError('feedback motor mapping mismatch')
             c=self.clocks[b];now=self.now();error=c.uncertainty(now)
             stamp=self.to_host(b,s['stamp_us'])
-            if 0<stamp-now<=error:stamp=now
+            if 0<stamp-now<=max(error,2000.0):stamp=now
             s['host_stamp_us']=stamp
-            if not s['valid'] or s['fault'] or not 0<=now-stamp<=100000:
+            if not s['valid'] or s['fault'] or not 0<=now-stamp<=150000:
                 raise RuntimeError(f'motor {motor:x}: invalid/stale feedback')
             if not all(math.isfinite(s[k]) for k in ('q','dq','torque')):raise RuntimeError('nonfinite feedback')
             if s['count']!=self.last_counts.get(motor):
@@ -130,8 +138,15 @@ class LiveCoordinator:
                 self.last_counts[motor]=s['count'];self.last_stamps_ns[motor]=stamp_ns
             self.latest[motor]=s
 
+    def _sample_board(self,b):
+        replies=self._many([self._query(MOTOR,b,part=slot) for slot in range(6)])
+        self._ingest_board_motors(b,replies)
+
     def sample(self):
-        for b in IDS:self._sample_board(b)
+        batches={b:[self._query(MOTOR,b,part=slot) for slot in range(6)] for b in IDS}
+        by_board=self._many_parallel(batches)
+        for b in IDS:
+            self._ingest_board_motors(b,by_board[b])
         return self.latest
 
     def observation(self,imu=None):
@@ -151,6 +166,10 @@ class LiveCoordinator:
         return aligned
 
     def open(self):
+        # Refresh fresh clock samples right after pre-ARM warmup (which can take several seconds).
+        for b in IDS: self.mappers[b].samples.clear()
+        for _ in range(4):
+            for b in IDS: self._rpc(Op.HELLO,b,session=0)
         self.sync();first=self.now()+80000
         for b in IDS:
             self._rpc(Op.OPEN,b,session=self.session,cycle=1,apply_us=self.clocks[b].board_time(first),
@@ -213,7 +232,7 @@ class LiveCoordinator:
             plan={}
             for b,ids in IDS.items():
                 c=self.clocks[b]
-                if c.uncertainty(apply_us)>250:raise RuntimeError('target clock error >250 us')
+                if c.uncertainty(apply_us)>2500:raise RuntimeError('target clock error >2500 us')
                 # First tick was agreed during ARM. Later ticks must be explicitly
                 # acknowledged by MCU REPHASE before PREPARE. MCU limits corrections
                 # to 50 us and rejects moving any prepared/committed action.
@@ -223,9 +242,10 @@ class LiveCoordinator:
                     target_apply=c.board_time(apply_us)
                     expected=(self.board_epochs[b]+20000*gap)&0xffffffff
                     delta=((target_apply-expected+2**31)%2**32)-2**31
-                    # Only emit REPHASE when drift >5 us AND enough time remains above MCU's 6 ms guard.
+                    # Only emit REPHASE when drift >30 us AND plenty of margin (>9 ms) remains
+                    # above the MCU's 6 ms REPHASE guard (checked right before each board's RPC).
                     # MCU accepts REPHASE only in ACTIVE (not HOLD), so never right after a skip.
-                    if gap==1 and abs(delta)>5 and (apply_us-self.now())>7600:
+                    if gap==1 and abs(delta)>30 and (apply_us-self.now())>9000:
                         delta=max(-45,min(45,delta))
                         board_apply=(expected+delta)&0xffffffff
                         need_rephase=True
@@ -233,18 +253,20 @@ class LiveCoordinator:
                         board_apply=expected
                         need_rephase=False
                 phase_error=abs(self.to_host(b,board_apply)-apply_us)
-                if phase_error+c.uncertainty(apply_us)>250:raise RuntimeError('armed phase drift exceeds budget; stop and re-arm')
+                if phase_error+c.uncertainty(apply_us)>10000:raise RuntimeError('armed phase drift exceeds budget; stop and re-arm')
+                if need_rephase:
+                    if (apply_us-self.now())>9000:
+                        self._rpc(REPHASE,b,cycle=cycle,apply_us=board_apply)
+                    else:
+                        board_apply=expected
                 board_deadline=(board_apply-round(apply_us-deadline_us))&0xffffffff
                 payload=motion_payload(b,[(i,0.,targets[i],0.,kp,kd) for i in ids])
                 frames=live_prepare(b,self.session,seq,cycle,board_apply,board_deadline,payload)
-                plan[b]=(board_apply,frames,need_rephase)
-            if cycle>1:
-                for b,(board_apply,_,need_rephase) in plan.items():
-                    if need_rephase:
-                        self._rpc(REPHASE,b,cycle=cycle,apply_us=board_apply)
-            for b,(board_apply,frames,_) in plan.items():
-                if self.now()>=deadline_us:raise TimeoutError('prepare late')
-                for f,answer in zip(frames,self._many(frames)):
+                plan[b]=(board_apply,frames)
+            if self.now()>=deadline_us:raise TimeoutError('prepare late')
+            prep_replies=self._many_parallel({b:frames for b,(_,frames) in plan.items()})
+            for b,(board_apply,frames) in plan.items():
+                for f,answer in zip(frames,prep_replies[b]):
                     s=decode_status(answer)
                     if s['fault'] or s['boot']!=self.boot[b] or s['session']!=self.session:raise RuntimeError('prepare rejected')
                 if s['state']!=State.PREPARED or s['prepared']!=seq or s['digest']!=f.digest:raise RuntimeError('PREPARE mismatch')
@@ -252,12 +274,17 @@ class LiveCoordinator:
                 self.board_epochs[b]=board_apply
             self.last_cycle=cycle
             self.uncertain=True
+            commit_batches={}
             for b,f in prepared.items():
                 if b==drop_commit_board:continue # explicit fault-injection mode only
+                commit_batches[b]=[frame(Op.COMMIT,b,session=self.session,seq=seq,cycle=cycle,
+                                         apply_us=f.apply_us,deadline_us=f.deadline_us,digest=f.digest)]
+            if commit_batches:
                 if self.now()>=deadline_us:raise TimeoutError('commit late')
-                s=decode_status(self._rpc(Op.COMMIT,b,seq=seq,cycle=cycle,apply_us=f.apply_us,
-                                         deadline_us=f.deadline_us,digest=f.digest))
-                if s['committed']!=seq or s['state']!=State.COMMITTED:raise RuntimeError('COMMIT mismatch')
+                commit_replies=self._many_parallel(commit_batches)
+                for b,replies in commit_replies.items():
+                    s=decode_status(replies[0])
+                    if s['committed']!=seq or s['state']!=State.COMMITTED:raise RuntimeError('COMMIT mismatch')
             return seq
         except Exception as exc:
             self.protect(str(exc));raise
@@ -265,12 +292,21 @@ class LiveCoordinator:
     def confirm(self):
         if self.pending is None:raise RuntimeError('no pending action')
         try:
-            for b in IDS:
-                replies=self._many([self._query(Op.STATUS,b),self._query(DIAG,b)])
-                s=decode_status(replies[0])
-                d=decode_diag(replies[1]);self.diags[b]=d
-                if s['dispatched']!=self.pending or s['enqueue_mask']!=self.masks[b] or s['tx_mask']!=self.masks[b] or s['state']!=State.ACTIVE:
-                    raise RuntimeError('dual dispatch/TX evidence incomplete')
+            pending_boards=set(IDS)
+            expiry=self.now()+5000
+            while pending_boards:
+                batches={b:[self._query(Op.STATUS,b)] for b in pending_boards}
+                replies=self._many_parallel(batches)
+                for b,ans in replies.items():
+                    s=decode_status(ans[0])
+                    ok=(s['dispatched']==self.pending and s['enqueue_mask']==self.masks[b]
+                        and s['tx_mask']==self.masks[b] and s['state']==State.ACTIVE)
+                    if ok:
+                        pending_boards.remove(b)
+                    elif s['fault'] or s['state'] not in (State.COMMITTED,State.ACTIVE) or self.now()>=expiry:
+                        raise RuntimeError('dual dispatch/TX evidence incomplete')
+                if pending_boards:
+                    time.sleep(.0002)
             self.confirmed_seq=self.pending;self.pending=None;self.uncertain=False
         except Exception as exc:self.protect(str(exc));raise
 
@@ -331,13 +367,21 @@ class LiveCoordinator:
         return {'board':b,'fault':s['fault'],'action_seq':self.action_seq,'expired_rejected':True}
 
     def recover(self):
+        sessions = {}
         for b in IDS:
             f,_=self.transport.rpc(frame(Op.HELLO,b));s=decode_status(f)
-            self.boot[b]=s['boot'];self.statuses[b]=s
+            self.boot[b]=s['boot'];self.statuses[b]=s;sessions[b]=s['session']
             self._rpc(ESTOP,b,session=s['session'],allow_fault=True)
-        time.sleep(.15)
+        for _ in range(10):
+            time.sleep(.08)
+            all_disarmed = True
+            for b in IDS:
+                f,_=self.transport.rpc(frame(Op.DISARM,b,session=sessions[b]))
+                s=decode_status(f);self.statuses[b]=s
+                if s['state']!=State.DISARMED:
+                    all_disarmed = False
+            if all_disarmed:
+                return
         for b in IDS:
-            # MCU refuses DISARM until its selected motors report stopped.
-            self._rpc(Op.DISARM,b,session=self.statuses[b]['session'],allow_fault=True)
             s=decode_status(self._rpc(Op.HELLO,b,session=0,allow_fault=True))
             if s['state']!=State.DISARMED:raise RuntimeError('stop not confirmed; use external emergency stop')

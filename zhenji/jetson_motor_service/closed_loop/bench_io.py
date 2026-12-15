@@ -81,7 +81,7 @@ class ImuReader:
         from mydog_policy.rs01_timestamped_imu import QuaternionFrameStampedImu
         self.device=QuaternionFrameStampedImu(port=port);self.device.start()
         if not self.device.wait_until_ready():self.device.stop();raise RuntimeError('IMU not ready')
-        self.history=Observations(['gyro','quat'],max_gap_ns=80_000_000,max_age_ns=100_000_000);self.seen={}
+        self.history=Observations(['gyro','quat'],max_gap_ns=150_000_000,max_age_ns=200_000_000,max_uncertainty_ns=2_500_000);self.seen={}
     def at(self,reference_us,now_us):
         frames=self.device.get_frame_history()
         for key,items in frames.items():

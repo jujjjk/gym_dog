@@ -10,10 +10,11 @@ from time import perf_counter_ns
 import numpy as np
 import torch
 
+from .urdf4_lzc2_targets import JOINT_ORDER, JointTargets
+
 
 SCHEMA = "v4_transition_sequence_and_body_stability_v1"
 CAPTURE_SCHEMA = "urdf4_lzc2_shadow_capture_v1"
-JOINT_ORDER = tuple(f"{leg}_{joint}_joint" for leg in ("FL", "FR", "RL", "RR") for joint in ("hip", "thigh", "calf"))
 FRAME_FIELDS = (
     "gyro*.25:3", "gravity:3", "command*[2,2,.25]:3", "q-default:12", "dq*.05:12",
     "previous_clipped_action:12", "clock_sin_cos:2", "stride_mean_yaw_error*4:1",
@@ -54,30 +55,21 @@ class ShadowPolicy:
         return action[0].numpy().copy()
 
 
-class ShadowReplay:
+class ShadowReplay(JointTargets):
     """从已对齐的回放信号重建观测历史及限速后的策略关节目标。"""
 
     def __init__(self, contract):
+        super().__init__(contract)
         norm = contract["normalization"]
         self.obs_limit = norm["clip_observations"]
-        self.action_limit = norm["clip_actions"]
         scales = norm["obs_scales"]
         self.gyro_scale = scales["ang_vel"]
         self.command_scale = torch.tensor([scales["lin_vel"], scales["lin_vel"], scales["ang_vel"]])
         self.position_scale = scales["dof_pos"]
         self.velocity_scale = scales["dof_vel"]
         self.yaw_error_scale = scales["yaw_rate_error_mean"]
-        self.default = np.array([contract["default_joint_angles"][name] for name in JOINT_ORDER], dtype=np.float32)
-        joints = [name.split("_")[1] for name in JOINT_ORDER]
-        actuator = contract["actuator"]
-        self.action_scale = np.array([contract["control"]["action_scale_by_joint"][joint] for joint in joints], dtype=np.float32)
-        self.rate_limit = np.array([actuator["target_rate_limit_rad_s"][joint] for joint in joints], dtype=np.float32)
-        self.dt = np.float32(actuator["control_dt_s"])
-        self.accel_step = np.array([actuator["target_acceleration_limit_rad_s2"][joint] for joint in joints], dtype=np.float32) * self.dt
         self.history = torch.empty((20, 51), dtype=torch.float32)
         self.first_frame = True
-        self.joint_target = self.default.copy()
-        self.joint_rate = np.zeros_like(self.joint_target)
 
     def observe(self, trace, tick):
         angle = (2. * math.pi) * trace["phase"][tick]
@@ -101,17 +93,6 @@ class ShadowReplay:
             self.history[0] = frame
         public = torch.cat((self.history.flatten(), trace["extras"][tick])).unsqueeze(0)
         return public.clamp(-self.obs_limit, self.obs_limit)
-
-    def preview_target(self, raw_action):
-        clipped = np.clip(raw_action, -self.action_limit, self.action_limit)
-        desired = self.default + self.action_scale * clipped
-        error = desired - self.joint_target
-        want = np.clip(error / self.dt, -self.rate_limit, self.rate_limit)
-        delta = np.clip(want - self.joint_rate, -self.accel_step, self.accel_step)
-        rate = np.clip(self.joint_rate + delta, -self.rate_limit, self.rate_limit)
-        next_target = self.joint_target + self.dt * rate
-        crossed = error * (desired - next_target) <= 0.
-        return np.where(crossed, desired, next_target), np.where(crossed, np.float32(0.), rate)
 
     def target(self, raw_action):
         self.joint_target, self.joint_rate = self.preview_target(raw_action)
