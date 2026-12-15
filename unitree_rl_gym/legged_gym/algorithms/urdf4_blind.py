@@ -2,6 +2,7 @@
 """从历史动作识别对角步态进度，PPO 用本体反馈学习全向动作修正。"""
 
 from pathlib import Path
+from copy import deepcopy
 
 import numpy as np
 import torch
@@ -50,7 +51,7 @@ class BlindStudent(nn.Module):
         self.register_buffer('command_units', torch.tensor([.5, .5, 4.]))
         self.register_buffer('distance_scale', torch.tensor([2., 3., 1.]))
 
-    def forward(self, public_obs):
+    def _step(self, public_obs):
         frames = public_obs.reshape(-1, 20, 45)
         command = frames[:, 0, 6:9] * self.command_units
         delta = (command[:, None, :] - self.commands) * self.distance_scale
@@ -64,9 +65,84 @@ class BlindStudent(nn.Module):
         last = frames[:, :6, 33:45]
         error = self.reference[gait] - last[:, None, :, :]
         phase = error.square().sum((2, 3)).argmin(1)
+        # 站立没有摆动相位，固定参考帧以消除不同推理后端的近似并列选择。
+        phase = torch.where(moving, phase, torch.zeros_like(phase))
         index = gait * 26 + phase
         prior = self.actions.flatten(0, 1)[index]
         extra = ((command - self.commands[gait]) * self.commands[gait].sign()).sum(1, keepdim=True)
         stride = (self.slopes.flatten(0, 1)[index] * extra.clamp(min=0.)).clamp(-.45, .45)
         residual = .65 * torch.tanh(self.residual(public_obs))
-        return (prior + stride + residual).clamp(-2.4, 2.4)
+        return (prior + stride + residual).clamp(-2.4, 2.4), gait, phase, command
+
+    def forward(self, public_obs):
+        return self._step(public_obs)[0]
+
+
+class CoordinatedStudent(nn.Module):
+    """冻结 4900 的步态和反馈，补齐对称与慢档相位轨迹修正，并训练本体协调/轻柔落脚残差。"""
+
+    def __init__(self, baseline):
+        super().__init__()
+        self.baseline = baseline.requires_grad_(False)
+        self.residual = nn.Sequential(nn.Linear(900, 128), nn.ELU(), nn.Linear(128, 64), nn.ELU(), nn.Linear(64, 12))
+        nn.init.zeros_(self.residual[-1].weight)
+        nn.init.zeros_(self.residual[-1].bias)
+        # 行顺序为慢前、中前、快前、高速前、倒走、左移、右移、左转。
+        offsets = torch.from_numpy(np.load(ROOT / 'unitree_rl_gym/resources/robots/urdf4/swing_offsets.npy'))
+        table = torch.zeros_like(baseline.actions)
+        table[[0, 2, 1, 4, 6, 8, 10]] = offsets[[0, 1, 2, 4, 5, 6, 7]]
+        # 补齐右转(gait 12)：左转(gait 10)左右腿互换并取反，按六帧参考对齐相位，保证左右转向对称。
+        perm = [3, 4, 5, 0, 1, 2, 9, 10, 11, 6, 7, 8]
+        mirror_ref10 = (-baseline.reference[10][:, :, perm]).flatten(1)
+        align12 = torch.cdist(baseline.reference[12].flatten(1), mirror_ref10).argmin(1)
+        table[12] = (-offsets[7][:, perm])[align12]
+        # 补齐倒走/横移/转向慢档(3,5,7,9,11)：按六帧参考对齐到对应快档并按速度比缩放，消除切档台阶。
+        for slow, fast in ((3, 4), (5, 6), (7, 8), (9, 10), (11, 12)):
+            align = torch.cdist(baseline.reference[slow].flatten(1), baseline.reference[fast].flatten(1)).argmin(1)
+            scale = baseline.commands[slow].abs().sum() / baseline.commands[fast].abs().sum().clamp(min=1e-6)
+            table[slow] = table[fast, align] * scale
+        self.register_buffer('table', table)
+        self.register_buffer('fast', offsets[3])
+
+    def _feedback(self, public_obs, command):
+        return self.residual(public_obs)
+
+    def forward(self, public_obs):
+        action, gait, phase, command = self.baseline._step(public_obs)
+        offset = self.table.flatten(0, 1)[gait * 26 + phase]
+        # 0.5 和 0.8 共用 23 拍动作库。切档时仍按已确认动作找相位，不引入外部时钟。
+        ratio = ((command[:, :1] - .5) / .3).clamp(0., 1.)
+        forward = (gait == 1).unsqueeze(1)
+        correction = torch.where(forward, (1. - ratio) * offset + ratio * self.fast[phase], offset)
+        # 横移、倒退和转向在极限档温和衰减至 0.5（保留基础抬腿，不归零），避免过激并保留残差学习空间。
+        beyond = (command.abs() - self.baseline.commands[gait].abs()).clamp(min=0.)
+        fade = (1. - .5 * (beyond[:, 0:1] / .20 + beyond[:, 1:2] / .15 + beyond[:, 2:3] / .40)).clamp(min=.5)
+        correction = torch.where(forward, correction, correction * fade)
+        return (action + correction + .22 * torch.tanh(self._feedback(public_obs, command))).clamp(-2.4, 2.4)
+
+
+class DirectionalStudent(CoordinatedStudent):
+    """保留已校准的前进反馈，通过横移指令控制可训练增量。"""
+
+    def __init__(self, baseline, cfg):
+        super().__init__(baseline)
+        self.anchor = deepcopy(self.residual).requires_grad_(False)
+        self.guide = deepcopy(self.residual).requires_grad_(False)
+        self.cfg = cfg
+
+    def _feedback(self, public_obs, command):
+        vx, vy, wz = command.split(1, dim=1)
+        fast = ((vx - .5) / .3).clamp(0., 1.)
+        side = (vy.abs() / .2).clamp(max=1.)
+        turn = (wz.abs() / .6).clamp(max=1.)
+        weight = self.cfg['forward'] * (1. - fast) + self.cfg['fast'] * fast
+        weight = weight * (1. - turn) + self.cfg['turn'] * turn
+        weight = weight * (1. - side) + self.cfg['side'] * side
+        weight = weight * ((vx.abs() + vy.abs()) / .05 + wz.abs() / .10).clamp(max=1.)
+        anchor = self.anchor(public_obs)
+        prior = anchor * (1. - weight) + self.guide(public_obs) * weight
+        delta = torch.tanh(self.residual(public_obs) - anchor)
+        feedback = prior + self.cfg['gain'] * side * delta
+        # 右移时随着指令幅度逐渐增加原始反馈占比，限制航向漂移。
+        right = (-vy / .2).clamp(0., 1.) * self.cfg['right_anchor']
+        return feedback * (1. - right) + anchor * right

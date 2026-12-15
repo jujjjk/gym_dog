@@ -517,6 +517,9 @@ class Urdf4OmniRobot(LeggedRobot):
         self._refresh_feet()
         resample = (self.episode_length_buf % self.command_resample_steps == 0).nonzero().flatten()
         self._resample_commands(resample)
+        self._update_motion_state()
+
+    def _update_motion_state(self):
         error = self.commands[:, :3] - torch.cat((self.base_lin_vel[:, :2], self.base_ang_vel[:, 2:3]), dim=1)
         self.velocity_error.push(error)
         self.velocity_drift = self.velocity_error.mean()
