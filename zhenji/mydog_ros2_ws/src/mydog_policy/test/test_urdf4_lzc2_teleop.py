@@ -9,6 +9,8 @@ from mydog_policy.urdf4_lzc2_teleop import (
     BTN_LB,
     BTN_RB,
     BTN_START,
+    BTN_X,
+    BTN_Y,
     GamepadMapper,
     GamepadState,
     TeleopConfig,
@@ -116,3 +118,32 @@ def test_button_edges_and_disconnect_failsafe():
     out_disc = mapper.update(None, dt=0.05)
     assert out_disc.mode == 'DISCONNECTED'
     assert (out_disc.vx, out_disc.vy, out_disc.wz) == (0.0, 0.0, 0.0)
+
+
+def test_lb_x_triggers_return_to_zero_safely():
+    cfg = TeleopConfig(max_accel=(0.0, 0.0, 0.0), nintendo_layout=False)
+    mapper = GamepadMapper(cfg)
+
+    # Bare X does NOT trigger return_to_zero when require_deadman=True
+    assert mapper.update(GamepadState(buttons=BTN_X), dt=0.05).return_to_zero is False
+    mapper.update(GamepadState(buttons=0), dt=0.05)
+
+    # Walking forward with LB held, pressing X triggers return_to_zero ONCE and zeros velocity
+    mapper.update(GamepadState(ly=1.0, buttons=BTN_LB), dt=0.05)
+    out1 = mapper.update(GamepadState(ly=1.0, buttons=BTN_LB | BTN_X), dt=0.05)
+    out2 = mapper.update(GamepadState(ly=1.0, buttons=BTN_LB | BTN_X), dt=0.05)
+    assert out1.return_to_zero is True
+    assert out1.mode == 'RETURN_ZERO'
+    assert (out1.vx, out1.vy, out1.wz) == (0.0, 0.0, 0.0)
+    assert out2.return_to_zero is False
+
+    # ESTOP (B) strictly overrides return_to_zero
+    mapper.update(GamepadState(buttons=BTN_LB), dt=0.05)
+    out_estop = mapper.update(GamepadState(buttons=BTN_LB | BTN_X | BTN_B), dt=0.05)
+    assert out_estop.stop_motion is True
+    assert out_estop.return_to_zero is False
+
+    # Switch layout swaps X <-> Y
+    sw_mapper = GamepadMapper(TeleopConfig(max_accel=(0.0, 0.0, 0.0), nintendo_layout=True))
+    sw_mapper.update(GamepadState(buttons=BTN_LB), dt=0.05)
+    assert sw_mapper.update(GamepadState(buttons=BTN_LB | BTN_Y), dt=0.05).return_to_zero is True

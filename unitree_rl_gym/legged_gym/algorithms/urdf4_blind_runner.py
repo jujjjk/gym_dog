@@ -19,8 +19,10 @@ def train_blind(env, cfg, train, output, iterations, seconds, resume):
     output.mkdir(parents=True, exist_ok=False)
     policy = ActorCritic(env.num_obs, env.num_privileged_obs, env.num_actions, **train['policy'])
     runner = train['runner']
-    is_graceful_dir = runner['experiment_name'] == 'urdf4_graceful_dir'
-    is_graceful = runner['experiment_name'] == 'urdf4_graceful' or is_graceful_dir
+    exp_name = runner['experiment_name']
+    is_graceful_dir = exp_name == 'urdf4_graceful_dir'
+    is_graceful_warm = exp_name == 'urdf4_graceful_real_id_warm2400'
+    is_graceful = exp_name.startswith('urdf4_graceful')
     anchor_actor = None
     if is_graceful_dir:
         source_path = Path(runner['source_checkpoint'])
@@ -33,6 +35,16 @@ def train_blind(env, cfg, train, output, iterations, seconds, resume):
         env.command_level = 1.0
         with torch.no_grad():
             policy.std.fill_(train['policy']['init_noise_std'])
+    elif is_graceful_warm:
+        if not resume:
+            source_path = Path(runner['source_checkpoint'])
+            if not source_path.is_absolute():
+                source_path = ROOT / source_path
+            src_state = torch.load(source_path, map_location='cpu')
+            policy.load_state_dict(src_state['policy'])
+            env.command_level = 1.0
+            with torch.no_grad():
+                policy.std.fill_(train['policy']['init_noise_std'])
     elif is_graceful:
         if not resume:
             with torch.no_grad():
@@ -97,7 +109,7 @@ def train_blind(env, cfg, train, output, iterations, seconds, resume):
     elapsed = 0.
     first = iteration + 1
     stop = iteration + iterations
-    warmup_iters = int(runner.get('critic_warmup_iters', 0)) if (is_graceful_dir and not resume) else 0
+    warmup_iters = int(runner.get('critic_warmup_iters', 0)) if ((is_graceful_dir or is_graceful_warm) and not resume) else 0
     if warmup_iters >= iterations:
         warmup_iters = 0
     warmup_end = iteration + warmup_iters

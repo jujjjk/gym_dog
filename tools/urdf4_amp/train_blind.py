@@ -15,9 +15,10 @@ from legged_gym.algorithms.urdf4_blind_runner import train_blind
 from legged_gym.envs.urdf4.blind_config import (
     BlindCfg, BlindPPO, CoordinatedCfg, CoordinatedPPO, DirectionalPPO,
     GracefulCfg, GracefulPPO, GracefulDirectionalCfg, GracefulDirectionalPPO,
+    GracefulRealIdCfg, GracefulRealIdPPO, GracefulRealIdWarm2400PPO,
 )
 from legged_gym.envs.urdf4.blind_env import (
-    BlindRobot, CoordinatedRobot, GracefulRobot, GracefulDirectionalRobot,
+    BlindRobot, CoordinatedRobot, GracefulRobot, GracefulDirectionalRobot, GracefulRealIdRobot,
 )
 from legged_gym.utils import get_args, task_registry
 from legged_gym.utils.helpers import class_to_dict
@@ -32,6 +33,8 @@ def main():
     mode.add_argument('--directional', action='store_true', help='Refine lateral feedback from 3700 and 2100')
     mode.add_argument('--coordinated', action='store_true', help='Fine-tune the calibrated 4900 gait')
     mode.add_argument('--graceful', action='store_true', help='Train pure-MLP Go2-style graceful high-clearance gait')
+    mode.add_argument('--graceful-real-id', action='store_true', help='Train pure-MLP Go2-style graceful gait aligned to 2026-12-17 real RS01 dual-SPI SysID')
+    mode.add_argument('--graceful-real-id-warm2400', action='store_true', help='Warm-start pure-MLP from model_2400 under 2026-12-17 real RS01 dual-SPI SysID')
     mode.add_argument('--graceful-directional', action='store_true', help='Gait-locked directional fine-tuning from graceful checkpoint')
     parser.add_argument('--source-checkpoint', type=Path, help='Source checkpoint for --graceful-directional')
     parser.add_argument('--resume-blind', type=Path)
@@ -56,6 +59,15 @@ def main():
     elif options.graceful:
         args.task = 'urdf4_graceful'
         task_registry.register(args.task, GracefulRobot, GracefulCfg(), GracefulPPO())
+    elif options.graceful_real_id:
+        args.task = 'urdf4_graceful_real_id'
+        task_registry.register(args.task, GracefulRealIdRobot, GracefulRealIdCfg(), GracefulRealIdPPO())
+    elif options.graceful_real_id_warm2400:
+        args.task = 'urdf4_graceful_real_id_warm2400'
+        ppo = GracefulRealIdWarm2400PPO()
+        if options.source_checkpoint:
+            ppo.runner.source_checkpoint = str(options.source_checkpoint.resolve())
+        task_registry.register(args.task, GracefulRealIdRobot, GracefulRealIdCfg(), ppo)
     elif options.graceful_directional:
         args.task = 'urdf4_graceful_dir'
         ppo = GracefulDirectionalPPO()

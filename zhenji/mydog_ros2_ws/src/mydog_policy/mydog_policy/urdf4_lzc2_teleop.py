@@ -137,6 +137,7 @@ class TeleopOutput:
     mode: str
     stand_up: bool = False
     start_policy: bool = False
+    return_to_zero: bool = False
     stop_motion: bool = False
 
 
@@ -171,16 +172,28 @@ class GamepadMapper:
         # TVP NS / Switch-labeled controllers in XInput mode swap physical A<->B (and X<->Y)
         stand_btn = BTN_B if cfg.nintendo_layout else BTN_A
         stop_btn = BTN_A if cfg.nintendo_layout else BTN_B
+        return_btn = BTN_Y if cfg.nintendo_layout else BTN_X
 
         stop_motion = bool(rising & (stop_btn | BTN_BACK))
         lb = state.pressed(BTN_LB)
         rb = state.pressed(BTN_RB)
         stand_up = bool(rising & stand_btn) and (lb or not cfg.require_deadman) and not stop_motion
+        return_to_zero = bool(rising & return_btn) and (lb or not cfg.require_deadman) and not stop_motion
         start_policy = bool(rising & BTN_START) and not stop_motion
 
         if stop_motion:
             self._cmd = [0.0, 0.0, 0.0]
-            return TeleopOutput(0.0, 0.0, 0.0, mode='ESTOP', stand_up=False, start_policy=False, stop_motion=True)
+            return TeleopOutput(
+                0.0, 0.0, 0.0, mode='ESTOP',
+                stand_up=False, start_policy=False, return_to_zero=False, stop_motion=True,
+            )
+
+        if return_to_zero:
+            self._cmd = [0.0, 0.0, 0.0]
+            return TeleopOutput(
+                0.0, 0.0, 0.0, mode='RETURN_ZERO',
+                stand_up=False, start_policy=False, return_to_zero=True, stop_motion=False,
+            )
 
         if cfg.require_deadman:
             if rb:
@@ -218,6 +231,7 @@ class GamepadMapper:
             mode=mode,
             stand_up=stand_up,
             start_policy=start_policy,
+            return_to_zero=False,
             stop_motion=False,
         )
 
@@ -376,13 +390,22 @@ class _MotionProcessManager:
             if self.is_running():
                 self._logger.info('Motion node already running; ignoring duplicate stand-up trigger.')
                 return
-            log_path = Path('/tmp/urdf4_run_teleop.log')
+            log_dir = Path.home() / 'mydog_logs'
+            log_dir.mkdir(parents=True, exist_ok=True)
+            log_path = log_dir / f'run_{time.strftime("%Y%m%d_%H%M%S")}.log'
+            latest_link = Path('/tmp/urdf4_run_teleop.log')
             if self._log_file is not None:
                 try:
                     self._log_file.close()
                 except OSError:
                     pass
             self._log_file = log_path.open('wb')
+            try:
+                if latest_link.is_symlink() or latest_link.exists():
+                    latest_link.unlink()
+                latest_link.symlink_to(log_path)
+            except OSError:
+                pass
             self._proc = subprocess.Popen(
                 [self.stand_cmd],
                 stdout=self._log_file,
@@ -436,7 +459,7 @@ def _run_test_mode(reader: LibusbXbox360Reader, mapper: GamepadMapper, rate_hz: 
             dt = max(1e-3, now - last_t)
             last_t = now
             out = mapper.update(state, dt)
-            if now - last_print >= 0.1 or out.stand_up or out.start_policy or out.stop_motion:
+            if now - last_print >= 0.1 or out.stand_up or out.start_policy or out.return_to_zero or out.stop_motion:
                 last_print = now
                 if state is None:
                     print('[DISCONNECTED] Waiting for Xbox 360 controller (045e:028e)...', flush=True)
@@ -446,6 +469,8 @@ def _run_test_mode(reader: LibusbXbox360Reader, mapper: GamepadMapper, rate_hz: 
                         flags.append('>>STAND_UP<<')
                     if out.start_policy:
                         flags.append('>>START_POLICY<<')
+                    if out.return_to_zero:
+                        flags.append('>>RETURN_ZERO<<')
                     if out.stop_motion:
                         flags.append('>>ESTOP<<')
                     flag_s = (' ' + ' '.join(flags)) if flags else ''
@@ -496,6 +521,7 @@ def main(argv=None) -> int:
         ns = args.namespace.rstrip('/')
         pub_vel = node.create_publisher(Twist, f'{ns}/cmd_vel', 10)
         pub_start = node.create_publisher(Empty, f'{ns}/start_policy', 1)
+        pub_return_zero = node.create_publisher(Empty, f'{ns}/return_to_zero', 1)
         pub_stop = node.create_publisher(Empty, f'{ns}/stop', 1)
         motion_mgr = _MotionProcessManager(args.stand_cmd, args.stop_cmd, node.get_logger())
 
@@ -504,13 +530,15 @@ def main(argv=None) -> int:
             f'vx:[{cfg.command_min[0]:+.2f},{cfg.command_max[0]:+.2f}] '
             f'vy:[{cfg.command_min[1]:+.2f},{cfg.command_max[1]:+.2f}] '
             f'wz:[{cfg.command_min[2]:+.2f},{cfg.command_max[2]:+.2f}] | '
-            f'LB+A=STAND UP, Hold LB=slow({cfg.slow_scale:.0%}), RB=full(100%), START=policy, B/BACK=ESTOP'
+            f'LB+A=STAND UP, LB+X=RETURN ZERO(stand->crouch->0), '
+            f'Hold LB=slow({cfg.slow_scale:.0%}), RB=full(100%), START=policy, B/BACK=ESTOP'
         )
 
         period = 1.0 / max(5.0, args.rate)
         last_t = time.monotonic()
         last_log = 0.0
         was_connected = False
+        pending_return_zero_at: Optional[float] = None
 
         try:
             while rclpy.ok():
@@ -530,21 +558,42 @@ def main(argv=None) -> int:
                 out = mapper.update(state, dt)
 
                 if out.stop_motion:
+                    pending_return_zero_at = None
                     node.get_logger().warning('Gamepad ESTOP pressed (B/BACK)! Publishing ~/stop + hardware disarm.')
                     pub_vel.publish(Twist())
                     pub_stop.publish(Empty())
                     motion_mgr.trigger_stop()
                 else:
+                    if out.return_to_zero:
+                        if motion_mgr.is_running():
+                            pending_return_zero_at = now + 0.4
+                            node.get_logger().info(
+                                'Gamepad LB+X pressed! Braking 0.4s then triggering ~/return_to_zero '
+                                '(RETURN_STAND -> RETURN_CROUCH -> RETURN_ZERO -> DISARM).'
+                            )
+                        else:
+                            node.get_logger().info(
+                                'Gamepad LB+X pressed, but motion node is not running (already disarmed).'
+                            )
                     if out.stand_up:
+                        pending_return_zero_at = None
                         motion_mgr.trigger_stand_up()
-                    msg = Twist()
-                    msg.linear.x = float(out.vx)
-                    msg.linear.y = float(out.vy)
-                    msg.angular.z = float(out.wz)
-                    pub_vel.publish(msg)
-                    if out.start_policy:
-                        node.get_logger().info('Gamepad START pressed! Publishing ~/start_policy.')
-                        pub_start.publish(Empty())
+
+                    if pending_return_zero_at is not None:
+                        pub_vel.publish(Twist())
+                        if now >= pending_return_zero_at:
+                            pub_return_zero.publish(Empty())
+                            node.get_logger().info('Published ~/return_to_zero to active motion node.')
+                            pending_return_zero_at = None
+                    else:
+                        msg = Twist()
+                        msg.linear.x = float(out.vx)
+                        msg.linear.y = float(out.vy)
+                        msg.angular.z = float(out.wz)
+                        pub_vel.publish(msg)
+                        if out.start_policy:
+                            node.get_logger().info('Gamepad START pressed! Publishing ~/start_policy.')
+                            pub_start.publish(Empty())
 
                 if now - last_log >= 0.5:
                     last_log = now

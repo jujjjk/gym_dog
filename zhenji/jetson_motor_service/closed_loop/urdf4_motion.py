@@ -96,7 +96,7 @@ def _check_motion_limits(torque_limit_nm, kp, kd, ready_timeout_s):
 
 
 def run_motion(*, speed_hz, gap_us, torque_limit_nm, kp, kd, motor_ids, imu, controller,
-               stop_requested, ready_timeout_s) -> dict:
+               stop_requested, ready_timeout_s, on_cycle=None, on_fault=None) -> dict:
     """执行已获外层许可的控制，逐帧确认双板和电机 CAN TX 证据。"""
     _check_motion_limits(torque_limit_nm, kp, kd, ready_timeout_s)
     needs_confirmed_observation = getattr(controller, 'needs_confirmed_observation', None)
@@ -252,12 +252,35 @@ def run_motion(*, speed_hz, gap_us, torque_limit_nm, kp, kd, motor_ids, imu, con
                 if needs_confirmed_observation is not None and needs_confirmed_observation():
                     cached_obs = coordinator.observation(imu)
                     controller.observe_confirmed(cached_obs, latest)
+                if on_cycle is not None:
+                    try:
+                        on_cycle(
+                            cycle=cycle,
+                            seq=seq,
+                            sample_us=last_sample_us,
+                            proposal_us=proposal_duration,
+                            commit_margin_us=margin,
+                            skipped_cycles=evidence['skipped_cycles'],
+                            step_kp=step_kp,
+                            step_kd=step_kd,
+                            targets=targets,
+                            observed=cached_obs if cached_obs is not None else obs_for_propose,
+                            latest=latest,
+                            controller=controller,
+                        )
+                    except Exception:
+                        pass
                 cycle += 1
         except (_StopRequested, KeyboardInterrupt):
             evidence['uncertain'] = coordinator.uncertain or (arming_started and not evidence['arm_acknowledged'])
             if session_started:
                 _stop(coordinator, transport, evidence)
         except BaseException as error:
+            if on_fault is not None:
+                try:
+                    on_fault(error=error, latest=coordinator.latest, statuses=coordinator.statuses, evidence=evidence)
+                except Exception:
+                    pass
             if not session_started:
                 raise
             evidence['uncertain'] = coordinator.uncertain or (arming_started and not evidence['arm_acknowledged'])

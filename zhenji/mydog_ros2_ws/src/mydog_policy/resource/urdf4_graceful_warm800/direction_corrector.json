@@ -1,0 +1,119 @@
+{
+  "enabled": true,
+  "vy_knots": [
+    -0.35,
+    -0.2,
+    -0.1,
+    0.0,
+    0.1,
+    0.2,
+    0.35
+  ],
+  "dvx_from_vy": [
+    0.0111,
+    0.0072,
+    0.0097,
+    0.0,
+    0.009,
+    0.0088,
+    0.0048
+  ],
+  "dvy_from_vy": [
+    0.009,
+    0.0074,
+    0.0065,
+    0.0,
+    0.0048,
+    -0.0037,
+    -0.0025
+  ],
+  "dwz_from_vy": [
+    -0.0182,
+    -0.0108,
+    -0.0083,
+    0.0,
+    -0.0084,
+    -0.004,
+    -0.0032
+  ],
+  "vx_knots": [
+    -0.5,
+    -0.3,
+    -0.15,
+    0.0,
+    0.18,
+    0.25,
+    0.5,
+    0.65,
+    0.8,
+    1.0
+  ],
+  "dvy_from_vx": [
+    0.0012,
+    0.0017,
+    0.003,
+    0.0,
+    0.0061,
+    0.0069,
+    0.0027,
+    -0.0027,
+    -0.0042,
+    -0.0101
+  ],
+  "dwz_from_vx": [
+    -0.0092,
+    -0.0071,
+    -0.0018,
+    0.0,
+    0.0014,
+    0.0012,
+    -0.0002,
+    0.0056,
+    0.0083,
+    0.0167
+  ],
+  "dvx_from_vx": [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+  ],
+  "turn_fade_wz_rad_s": 0.25,
+  "heading_hold_enabled": true,
+  "kp_yaw": 2.0,
+  "ki_yaw": 0.5,
+  "kd_yaw": 0.06,
+  "yaw_int_limit_rad_s": 0.07,
+  "max_hold_wz_rad_s": 0.16,
+  "stand_planar_thresh_m_s": 0.03,
+  "turn_wz_thresh_rad_s": 0.05,
+  "post_turn_settle_s": 0.16,
+  "stand_decay_tau_s": 0.04,
+  "bias_adapt_enabled": false,
+  "bias_stand_wait_s": 1.2,
+  "bias_max_gyro_rad_s": 0.03,
+  "bias_ema_alpha": 0.015,
+  "bias_limit_rad_s": 0.03,
+  "delta_filter_tau_s": 0.06,
+  "max_delta_vx": 0.04,
+  "max_delta_vy": 0.05,
+  "max_delta_wz": 0.18,
+  "vx_limits": [
+    -0.55,
+    1.05
+  ],
+  "vy_limits": [
+    -0.42,
+    0.42
+  ],
+  "wz_limits": [
+    -1.05,
+    1.05
+  ]
+}

@@ -125,8 +125,16 @@ class LiveCoordinator:
             stamp=self.to_host(b,s['stamp_us'])
             if 0<stamp-now<=max(error,2000.0):stamp=now
             s['host_stamp_us']=stamp
+            age_ms=(now-stamp)/1000.0
+            s['feedback_age_ms']=age_ms
             if not s['valid'] or s['fault'] or not 0<=now-stamp<=150000:
-                raise RuntimeError(f'motor {motor:x}: invalid/stale feedback')
+                self.latest[motor]=s
+                raise RuntimeError(
+                    f'motor 0x{motor:02X}: invalid/stale feedback '
+                    f'(valid={s["valid"]}, fault=0x{s["fault"]:04X}, mode={s["mode"]}, '
+                    f'age_ms={age_ms:+.1f}, cnt={s["count"]}, q={s["q"]:+.4f}, '
+                    f'dq={s["dq"]:+.3f}, tau={s["torque"]:+.3f}, temp={s["temperature"]:.1f}C)'
+                )
             if not all(math.isfinite(s[k]) for k in ('q','dq','torque')):raise RuntimeError('nonfinite feedback')
             if s['count']!=self.last_counts.get(motor):
                 stamp_ns=round(stamp*1000)

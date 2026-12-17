@@ -44,6 +44,7 @@ def _subscriptions(node, mode, stop, inputs, motor_ids, state_topic):
 
         node.create_subscription(Twist, '~/cmd_vel', receive(velocity, 'cmd_vel'), 1)
         node.create_subscription(Empty, '~/start_policy', lambda _: inputs.request_policy_start(), 1)
+        node.create_subscription(Empty, '~/return_to_zero', lambda _: inputs.request_return_to_zero(), 1)
         if state_topic:
             state_qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
             node.create_subscription(
@@ -76,6 +77,7 @@ def main():
             ('enable_motion', False), ('mode', 'policy'), ('profile', ''), ('model_dir', ''),
             ('direction_corrector', ''), ('motor_id', ''), ('jog_travel_rad', .05),
             ('speed_hz', 10_000_000), ('gap_us', 50), ('imu_device', '/dev/myimu'), ('ready_timeout_s', 10.),
+            ('log_dir', '~/mydog_logs'),
         ])
         options = {parameter.name: parameter.value for parameter in params}
         if not options['enable_motion']:
@@ -166,20 +168,48 @@ def main():
                 )
             callbacks = Thread(target=spin, name='urdf4-ros-input', daemon=True)
             callbacks.start()
+            telemetry_logger = None
+            log_dir = str(options['log_dir']).strip()
+            if log_dir:
+                from .urdf4_lzc2_logger import MotionTelemetryLogger
+
+                telemetry_logger = MotionTelemetryLogger(
+                    log_dir,
+                    motor_ids,
+                    metadata={
+                        'mode': mode,
+                        'profile': options['profile'],
+                        'model_dir': options['model_dir'],
+                        'model_sha256': getattr(locals().get('policy'), 'model_sha256', ''),
+                        'speed_hz': options['speed_hz'],
+                        'gap_us': options['gap_us'],
+                    },
+                )
+                node.get_logger().info(f'Motion flight-recorder logging to: {telemetry_logger.run_dir}')
             node.get_logger().info(f'Starting active {mode} control. Keep publishing commands; use ~/stop to stop.')
+            final_evidence = None
             try:
                 result = run_motion(speed_hz=options['speed_hz'], gap_us=options['gap_us'],
                                     motor_ids=motor_ids, torque_limit_nm=torque_limit, kp=kp, kd=kd,
                                     imu=imu, controller=controller,
-                                    stop_requested=lambda: stop.is_set() or not rclpy.ok(),
-                                    ready_timeout_s=options['ready_timeout_s'])
+                                    stop_requested=lambda: stop.is_set() or not rclpy.ok() or (
+                                        hasattr(controller, 'is_done') and controller.is_done()
+                                    ),
+                                    ready_timeout_s=options['ready_timeout_s'],
+                                    on_cycle=telemetry_logger.record_cycle if telemetry_logger is not None else None,
+                                    on_fault=telemetry_logger.record_fault if telemetry_logger is not None else None)
+                final_evidence = result
                 print(json.dumps(result, allow_nan=False), flush=True)
             except MotionFault as error:
+                final_evidence = error.evidence
                 print(json.dumps(error.evidence, allow_nan=False), flush=True)
                 raise
             finally:
                 stop.set()
                 callbacks.join()
+                if telemetry_logger is not None:
+                    telemetry_logger.close(evidence=final_evidence)
+                    node.get_logger().info(f'Motion log saved: {telemetry_logger.run_dir}')
     finally:
         executor.shutdown()
         node.destroy_node()

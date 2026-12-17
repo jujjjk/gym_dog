@@ -583,3 +583,20 @@ class GracefulDirectionalRobot(GracefulRobot):
         )
         weight = torch.where(pure_forward_or_stand, self.cfg.rewards.gait_anchor_forward_weight, 1.0)
         return delta_sq * weight
+
+
+class GracefulRealIdRobot(GracefulRobot):
+    """真机 50 us 双 SPI 系统辨识对齐环境：保持同机共用通信时钟，但按配置的 delay_step_offset 抽样（15-30 ms），
+    不再被 BlindRobot 的旧通信 4/8 槽（20/40 ms）硬编码覆盖。
+    """
+
+    def _randomize_episode(self, env_ids):
+        super()._randomize_episode(env_ids)
+        if not self.cfg.env.test and self.cfg.domain_rand.randomize_rs01_actuator:
+            offsets = self.cfg.domain_rand.rs01_delay_step_offset_range
+            lo = max(0, self.nominal_delay_steps + int(offsets[0]))
+            hi = min(self.delay_buffer.shape[0] - 1, self.nominal_delay_steps + int(offsets[1]))
+            shared_delay = torch.randint(lo, hi + 1, (len(env_ids), 1), device=self.device)
+            self.delay_steps[env_ids] = shared_delay
+        else:
+            self.delay_steps[env_ids] = self.nominal_delay_steps

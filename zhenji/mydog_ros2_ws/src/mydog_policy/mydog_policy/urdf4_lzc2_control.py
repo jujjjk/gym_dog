@@ -12,6 +12,7 @@ import numpy as np
 from closed_loop.urdf4_motion import InputUnavailable
 from .observation_pipeline import mount_rotation, quaternion_matrix
 from .urdf4_lzc2_estimator import OnboardStateEstimator
+from .urdf4_lzc2_return_zero import ReturnToZeroSequence
 
 
 PHASE_STAND_PREP = 'STAND_PREP'
@@ -176,6 +177,7 @@ class MotionInputs:
         self.command = None
         self.states = deque(maxlen=16)
         self._policy_start = False
+        self._return_to_zero = False
         self.lock = Lock()
 
     def request_policy_start(self):
@@ -185,6 +187,14 @@ class MotionInputs:
     def policy_start_requested(self):
         with self.lock:
             return self._policy_start
+
+    def request_return_to_zero(self):
+        with self.lock:
+            self._return_to_zero = True
+
+    def return_to_zero_requested(self):
+        with self.lock:
+            return self._return_to_zero
 
     def command_received(self, values):
         values = np.asarray(values, dtype=np.float32)
@@ -340,9 +350,15 @@ class PolicyControl:
         self.hold_required_steps = max(1, round(profile.stand_hold_s / float(self.motion.dt))) if profile.stand_hold_s > 0 else 0
         self._hold_announced = False
         self._pending_phase = None
+        self._return_seq = None
+
+    def is_done(self):
+        return self._return_seq is not None and self._return_seq.done
 
     def current_gains(self, default_kp, default_kd):
-        """首拍保留起立增益，按已确认的策略目标逐步切回常规增益。"""
+        """首拍保留起立增益，按已确认的策略目标逐步切回常规增益；回零收尾阶段交由回零状态机平滑接管。"""
+        if self._return_seq is not None and self._return_seq.active:
+            return self._return_seq.current_gains()
         if self.phase != PHASE_POLICY:
             return self.profile.stand_kp, self.profile.stand_kd
         if not self._has_async_worker or self._gain_steps >= _HANDOFF_GAIN_STEPS:
@@ -522,6 +538,7 @@ class PolicyControl:
             self.pending = None
             self.pending_estimate = None
             self._pending_phase = None
+            self._return_seq = None
             return
 
         cmd, sensors, actual, estimate = self._read(observed, latest, reset_estimator=True)
@@ -537,8 +554,23 @@ class PolicyControl:
         self.previous = actual
         self.pending_estimate = None
         self._pending_phase = None
+        self._return_seq = None
 
     def propose(self, observed, latest):
+        if self._return_seq is not None and self._return_seq.active:
+            _, _, _, _, actual = self._read_imu_and_motors(observed, latest)
+            return self._return_seq.propose(actual, self.previous, latest)
+        if self.inputs.return_to_zero_requested():
+            _, _, _, _, actual = self._read_imu_and_motors(observed, latest)
+            cur_kp, cur_kd = self.current_gains(self.profile.kp, self.profile.kd)
+            seq = ReturnToZeroSequence(self.profile, dt=float(self.motion.dt))
+            seq.start(self.previous, cur_kp, cur_kd)
+            self._return_seq = seq
+            self._pending_phase = None
+            self.pending = None
+            self.pending_estimate = None
+            return self._return_seq.propose(actual, self.previous, latest)
+
         if self.phase == PHASE_STAND_PREP:
             _, _, _, _, actual = self._read_imu_and_motors(observed, latest)
             next_step = self.prep_step + 1
@@ -637,6 +669,11 @@ class PolicyControl:
         return targets
 
     def confirm(self):
+        if self._return_seq is not None and self._return_seq.active:
+            self.previous = self._return_seq.confirm()
+            self.phase = self._return_seq.phase
+            return
+
         if self._pending_phase is not None:
             next_phase, next_prep, next_rise, next_hold, bounded = self._pending_phase
             previous_phase = self.phase
@@ -678,6 +715,8 @@ class PolicyControl:
             self._pending_future_used = False
 
     def needs_confirmed_observation(self):
+        if self._return_seq is not None and self._return_seq.active:
+            return False
         return self._has_async_worker and self.phase == PHASE_POLICY
 
     def observe_confirmed(self, observed, latest):

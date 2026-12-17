@@ -364,3 +364,96 @@ class GracefulDirectionalPPO(GracefulPPO):
         num_steps_per_env = 24
         save_interval = 50
         max_iterations = 1200
+
+
+class GracefulRealIdCfg(GracefulCfg):
+    """基于 2026-12-17 真机 4 组 50 Hz 日志（9,904 帧双 SPI + 异步推理）系统辨识对齐的 Go2 风格训练配置。
+
+    真机实测与旧仿真核心差异：
+    1. 新通信（50 us 双 SPI + 1-tick 异步推理）实测执行器闭环延迟 ~20-25 ms、时间常数 ~5-6 ms、
+       MIT PD 增益 1.00、库仑摩擦 <=0.06 Nm（开放回路 R^2=0.9807，旧模型 R^2=-0.7899）。
+    2. 真机实测有效阻尼偏小（kd_eff ≈ 0.72-0.85），总质量约 ~12.1 kg（比 URDF4 13.25 kg 轻约 1.0 kg），
+       存在约 +-2 deg 机械零位偏置与前后质心偏差。
+    3. 保留 GracefulCfg 折膝高抬腿骨架，收紧机身俯仰/横滚与角速度惩罚、锁紧直行髋外展、
+       并将 soft_landing 改为贴地 18 mm 利落着地，消除真机俯仰翘翘板、外八甩腿与落地犹豫。
+    """
+
+    class rs01_actuator(GracefulCfg.rs01_actuator):
+        # 50 us 双 SPI + 1-tick (20 ms) 异步推理管线实测辨识值（经 MuJoCo 闭环复现验证）
+        closed_loop_delay_s = 0.020
+        time_constant_s = 0.006
+        response_gain = 1.00
+        coulomb_friction_nm = 0.06
+        # 软件限速与峰值保护保持与真机 motion_profile.real_rs01.json 完全一致
+        target_rate_limit_rad_s = {"hip": 4.0, "thigh": 6.0, "calf": 8.5}
+        target_acceleration_limit_rad_s2 = {"hip": 120.0, "thigh": 180.0, "calf": 240.0}
+
+    class domain_rand(GracefulCfg.domain_rand):
+        # 覆盖真机实测 15-30 ms 闭环延迟、3-11 ms 时间常数、有效阻尼 0.65-1.15 与 ~12.1 kg 整机质量
+        rs01_delay_step_offset_range = [-1, 2]       # 4 + [-1..2] = 3..6 steps => 15-30 ms
+        rs01_time_constant_scale_range = [0.5, 1.8]  # 3.0-10.8 ms
+        rs01_response_gain_scale_range = [0.96, 1.04]
+        rs01_friction_scale_range = [0.5, 2.0]       # 0.03-0.12 Nm
+        stiffness_scale_range = [0.85, 1.15]
+        damping_scale_range = [0.65, 1.15]           # 覆盖真机拟合 kd_eff≈0.72 及标称 1.0
+        added_mass_range = [-1.6, 1.0]               # 覆盖真机 ~12.1 kg 至加负载 ~14.25 kg
+        base_com_offset_m = [0.025, 0.020, 0.015]    # 覆盖真机电池/线束质心偏差
+        hold_probability = [0.0, 0.015]              # 双 SPI 丢包极低，保留轻度容错
+
+    class imu(GracefulCfg.imu):
+        latency_range_s = [0.0, 0.012]
+
+    class joint_sensor(GracefulCfg.joint_sensor):
+        # 覆盖真机实测 ~2.0-2.5 deg 机械零位偏置，防止单腿落脚提前破坏对角同步
+        zero_offset_rad = 0.045
+
+    class gait(GracefulCfg.gait):
+        # 折中收短空中减速区（30 -> 22 mm）并适度放宽触地垂速阈值（0.15 -> 0.20 m/s），既干脆又防重踩
+        soft_landing_height_m = .022
+        soft_landing_vel_m_s = .20
+
+    class rewards(GracefulCfg.rewards):
+        class scales(GracefulCfg.rewards.scales):
+            # 压平真机 7.5 deg 俯仰翘翘板与机身角速度抖动
+            orientation = -6.0
+            ang_vel_xy = -.22
+            # 快速执行器下把直行髋外展锁得更紧，杜绝外八甩腿
+            hip_deviation = -3.5
+            # 落脚干脆不悬空、同时保留足够缓冲防止重踩
+            soft_landing = -2.4
+            feet_contact_forces = -.018
+            # 略增动作平滑度以匹配快响应电机
+            action_rate = -.016
+
+
+class GracefulRealIdPPO(GracefulPPO):
+    class runner(GracefulPPO.runner):
+        experiment_name = 'urdf4_graceful_real_id'
+        save_interval = 100
+        max_iterations = 3500
+
+
+class GracefulRealIdWarm2400PPO(GracefulRealIdPPO):
+    """以原始 model_2400 纯 MLP 权重热启动，在新真机辨识动力学下自由适配（不加旧动作锚定，避免复现过冲）。"""
+
+    class policy(GracefulRealIdPPO.policy):
+        init_noise_std = .22
+
+    class algorithm(GracefulRealIdPPO.algorithm):
+        learning_rate = 3.0e-4
+        schedule = 'adaptive'
+        desired_kl = .01
+        entropy_coef = .001
+        num_learning_epochs = 5
+        num_mini_batches = 4
+        clip_param = .2
+
+    class runner(GracefulRealIdPPO.runner):
+        experiment_name = 'urdf4_graceful_real_id_warm2400'
+        source_checkpoint = 'logs/urdf4_graceful_20261213_run2/model_2400.pt'
+        critic_warmup_iters = 25
+        critic_warmup_lr = 3.0e-4
+        min_std = .04
+        max_std = .35
+        save_interval = 100
+        max_iterations = 2500

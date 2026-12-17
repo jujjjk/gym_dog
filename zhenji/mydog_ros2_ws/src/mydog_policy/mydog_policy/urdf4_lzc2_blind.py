@@ -25,6 +25,7 @@ from .urdf4_lzc2_control import (
 )
 from .urdf4_lzc2_direction import DirectionCorrector, DirectionCorrectorConfig
 from .urdf4_lzc2_onnx import OnnxSession
+from .urdf4_lzc2_return_zero import ReturnToZeroSequence
 from .urdf4_lzc2_targets import JOINT_ORDER, JointTargets
 
 
@@ -185,15 +186,23 @@ class BlindControl:
         self.rise_step = 0
         self.rise_total_steps = 0
         self.hold_steps = 0
+        self._stand_gz_samples = []
+        self.calibrated_gyro_z_bias = 0.0
         self.hold_required_steps = (
             max(1, round(profile.stand_hold_s / float(self.motion.dt))) if profile.stand_hold_s > 0 else 0
         )
         self._hold_announced = False
         self._pending_phase = None
         self.pending = None
+        self._return_seq = None
+
+    def is_done(self):
+        return self._return_seq is not None and self._return_seq.done
 
     def current_gains(self, default_kp, default_kd):
-        """起立/保姿及切策略首拍保留起立增益，随后按已确认策略帧 15 拍线性切回常规增益。"""
+        """起立/保姿及切策略首拍保留起立增益，随后按已确认策略帧 15 拍线性切回常规增益；回零收尾交由回零状态机接管。"""
+        if self._return_seq is not None and self._return_seq.active:
+            return self._return_seq.current_gains()
         if not self.profile.stand_up_enabled:
             return default_kp, default_kd
         if self.phase != PHASE_POLICY:
@@ -343,6 +352,7 @@ class BlindControl:
             self.pending = None
             self.pending_corrector = None
             self._pending_phase = None
+            self._return_seq = None
             self._inference_future = None
             self._ready_action = None
             self._inference_started = False
@@ -351,9 +361,16 @@ class BlindControl:
             self._gain_steps = 0
             self._pending_action_ready = False
             self._pending_future_used = False
+            self._stand_gz_samples = []
+            self.calibrated_gyro_z_bias = 0.0
             if self.corrector is not None:
                 self.corrector.reset(gyro_z_bias=0.0)
             self.last_effective_cmd = np.zeros(3, dtype=np.float32)
+            print(
+                f'URDF4 BLIND primed: model_id={self.policy.contract.get("model_id", "unknown")} '
+                f'stand_up=True corrector={bool(self.corrector and self.corrector.cfg.enabled)}',
+                flush=True,
+            )
             return
 
         cmd, gyro, rotation, q, dq, actual = self._proprioception(observed, latest)
@@ -368,6 +385,7 @@ class BlindControl:
         self.pending = None
         self.pending_corrector = None
         self._pending_phase = None
+        self._return_seq = None
         if self.corrector is not None:
             # gyro 已由 _proprioception() 扣除 profile.gyro_bias 并完成 mount 旋转，此处零偏置零防重复扣除
             self.corrector.reset(gyro_z_bias=0.0)
@@ -387,6 +405,20 @@ class BlindControl:
         return targets
 
     def propose(self, observed, latest):
+        if self._return_seq is not None and self._return_seq.active:
+            _, _, _, _, actual = self._read_imu_and_motors(observed, latest)
+            return self._return_seq.propose(actual, self.previous, latest)
+        if self.inputs.return_to_zero_requested():
+            _, _, _, _, actual = self._read_imu_and_motors(observed, latest)
+            cur_kp, cur_kd = self.current_gains(self.profile.kp, self.profile.kd)
+            seq = ReturnToZeroSequence(self.profile, dt=float(self.motion.dt))
+            seq.start(self.previous, cur_kp, cur_kd)
+            self._return_seq = seq
+            self._pending_phase = None
+            self.pending = None
+            self.pending_corrector = None
+            return self._return_seq.propose(actual, self.previous, latest)
+
         if self.phase == PHASE_STAND_PREP:
             _, _, _, _, actual = self._read_imu_and_motors(observed, latest)
             next_step = self.prep_step + 1
@@ -426,7 +458,7 @@ class BlindControl:
             return targets
 
         if self.phase == PHASE_STAND_HOLD:
-            _, _, _, dq, actual = self._read_imu_and_motors(observed, latest)
+            _, gyro, _, dq, actual = self._read_imu_and_motors(observed, latest)
             bounded, targets = self.profile.targets(actual, self.previous, self.profile.stand_motor_target, bound_rate=True)
             q_policy = (actual - self.profile.zero) * self.profile.sign
             dq_policy = dq * self.profile.sign
@@ -435,6 +467,10 @@ class BlindControl:
                 and bool(np.all(np.abs(dq_policy) <= self.profile.stand_settle_speed))
             )
             next_hold = self.hold_steps + 1 if settled else 0
+            if settled and next_hold > 5 and bool(np.all(np.abs(gyro) < 0.05)):
+                self._stand_gz_samples.append(float(gyro[2]))
+                if len(self._stand_gz_samples) > 200:
+                    self._stand_gz_samples.pop(0)
             hold_done = settled and next_hold >= self.hold_required_steps
             trigger = self.profile.stand_auto_start_policy or self.inputs.policy_start_requested()
             if hold_done and not trigger and not self._hold_announced:
@@ -483,6 +519,11 @@ class BlindControl:
         return targets
 
     def confirm(self):
+        if self._return_seq is not None and self._return_seq.active:
+            self.previous = self._return_seq.confirm()
+            self.phase = self._return_seq.phase
+            return
+
         if self._pending_phase is not None:
             next_phase, next_prep, next_rise, next_hold, bounded = self._pending_phase
             previous_phase = self.phase
@@ -507,9 +548,19 @@ class BlindControl:
                 self._handoff_frame_sent = False
                 self._inference_hold_steps = 0
                 self._gain_steps = 0
+                calibrated_gz_bias = 0.0
+                if len(self._stand_gz_samples) >= 10:
+                    limit = float(getattr(self.corrector.cfg, 'bias_limit_rad_s', 0.03)) if self.corrector is not None else 0.03
+                    calibrated_gz_bias = float(np.clip(np.median(self._stand_gz_samples), -limit, limit))
+                self.calibrated_gyro_z_bias = calibrated_gz_bias
                 if self.corrector is not None:
-                    self.corrector.reset(gyro_z_bias=0.0)
-                print('URDF4 BLIND STAND_HOLD -> entering ONNX POLICY closed loop.', flush=True)
+                    self.corrector.reset(gyro_z_bias=calibrated_gz_bias)
+                print(
+                    f'URDF4 BLIND STAND_HOLD -> entering ONNX POLICY closed loop '
+                    f'(model_id={self.policy.contract.get("model_id", "unknown")}, '
+                    f'gyro_z_bias={calibrated_gz_bias:+.5f} rad/s from {len(self._stand_gz_samples)} quiet ticks).',
+                    flush=True,
+                )
             return
 
         self.motion.joint_target, self.motion.joint_rate, self.previous_action, self.previous = self.pending
@@ -534,6 +585,8 @@ class BlindControl:
         self.first_frame = False
 
     def needs_confirmed_observation(self):
+        if self._return_seq is not None and self._return_seq.active:
+            return False
         return self._has_async_worker and self.phase == PHASE_POLICY
 
     def observe_confirmed(self, observed, latest):
@@ -550,7 +603,7 @@ class BlindControl:
         if reset:
             self.first_frame = True
             if self.corrector is not None:
-                self.corrector.reset(gyro_z_bias=0.0)
+                self.corrector.reset(gyro_z_bias=self.calibrated_gyro_z_bias)
         if self.corrector is not None and self.corrector.cfg.enabled:
             eff_cmd = self.corrector.step(cmd, dt=float(self.motion.dt), gyro_xyz=gyro, gravity_xyz=gravity)
         else:
