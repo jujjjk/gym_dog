@@ -600,3 +600,102 @@ class GracefulRealIdRobot(GracefulRobot):
             self.delay_steps[env_ids] = shared_delay
         else:
             self.delay_steps[env_ids] = self.nominal_delay_steps
+
+
+class GracefulFastRealIdRobot(GracefulRealIdRobot):
+    """2.0 m/s 高速优雅小跑（低速贴地轻盈去外八，高速自适应提频 + 飞跃小跑 + 真反电动势约束）。"""
+
+    def _init_buffers(self):
+        super()._init_buffers()
+        self.hip_by_foot_ids = [self.dof_names.index(f'{leg}_hip_joint') for leg in self.foot_legs]
+
+    def _desired_peak_clearance(self):
+        gait = self.cfg.gait
+        vmax = float(getattr(gait, 'clearance_speed_max', 1.8))
+        speed = (self.commands[:, :2].norm(dim=1) + .30 * self.commands[:, 2].abs()).clamp(0., vmax)
+        desired = gait.walking_peak_m + gait.forward_peak_gain * speed + self.rough_env * gait.rough_extra_m
+        return desired.clamp(max=gait.max_peak_m)
+
+    def _reward_feet_air_time(self):
+        # 速度自适应步频（2.2 -> 3.2 Hz）：低速轻盈不拖沓，高速自然提频跑满 2.0 m/s
+        contact = self.get_foot_contact_mask()
+        contact_filt = contact | self.graceful_last_contact
+        self.graceful_last_contact = contact.clone()
+        first_contact = (self.graceful_air_time > 0.) & contact_filt
+        self.graceful_air_time += self.dt
+        moving = self._moving()
+        g = self.cfg.gait
+        vmax = float(getattr(g, 'air_time_speed_max', 2.0))
+        speed_norm = ((self.commands[:, :2].norm(dim=1) + .35 * self.commands[:, 2].abs()) / vmax).clamp(0., 1.)
+        t_target = (g.air_time_slow_s - (g.air_time_slow_s - g.air_time_fast_s) * speed_norm).clamp(
+            g.air_time_fast_s, g.air_time_slow_s
+        )
+        good_step = torch.exp(-((self.graceful_air_time - t_target[:, None]) / g.air_time_sigma_s).square())
+        micro_hop = (self.graceful_air_time < .07).float() * .25
+        touchdown = ((good_step - micro_hop) * first_contact.float()).sum(dim=1)
+        hang_pen = (self.graceful_air_time - g.max_air_time_s).clamp(min=0.).sum(dim=1) * 2.0
+        self.graceful_air_time *= (~contact_filt).float() * moving[:, None].float()
+        return (touchdown - hang_pen) * moving.float()
+
+    def _reward_diagonal_support(self):
+        # 低速（<1.1 m/s）严守贴地对角小跑；高速（1.1-2.0 m/s）平滑放开 4 脚短腾空（Flying Trot），
+        # 同时始终严厉惩罚同侧顺拐（Pace）、前后双脚蹦（Bound）和单脚失衡。
+        support = self.get_foot_contact_mask()
+        fl, fr, rl, rr = (support[:, self.foot_legs.index(leg)] for leg in ('FL', 'FR', 'RL', 'RR'))
+        count = support.sum(1)
+        pair = (fl & rr) | (fr & rl)
+        g = self.cfg.gait
+        speed = self.commands[:, :2].norm(dim=1)
+        flight_allow = ((speed - g.flight_allow_speed_start) / max(1e-3, g.flight_allow_speed_full - g.flight_allow_speed_start)).clamp(0., 1.)
+        flight_penalty = torch.where(count == 0, -(1. - flight_allow), torch.full_like(flight_allow, -1.0))
+        base_score = torch.where(pair & (count == 2), torch.ones_like(flight_allow), torch.where(pair, torch.zeros_like(flight_allow), flight_penalty))
+        moving = self._moving()
+        score = torch.where(moving, base_score, (count == 4).float())
+
+        height = self._foot_clearance(paired=True)
+        gap = (height[:, ::2] - height[:, 1::2]).abs()
+        pair_error = (gap - g.pair_deadband_m).clamp(min=0.) / g.pair_tolerance_m
+        sync = torch.exp(-pair_error.square().sum(1))
+        contact = support[:, self.paired_ids]
+        split = (contact[:, ::2] != contact[:, 1::2]) & moving[:, None]
+        late = (split & self.split_pair).any(1)
+        self.split_pair = split
+        quality = torch.where(moving & (score > 0.), .65 + .35 * sync, score)
+        return quality - .12 * late.float()
+
+    def _reward_hip_deviation(self):
+        # 去外八：纯髋外展角度惩罚（摆动相 1.6x 温和加权，移除高量级角速度项避免扼杀起步），横移/原地大转向时平滑放松
+        hip_pos_err = (self.dof_pos[:, self.hip_by_foot_ids] - self.default_dof_pos[:, self.hip_by_foot_ids]).square()
+        swing_weight = 1.0 + 0.6 * (~self.get_foot_contact_mask()).float()
+        total_err = (hip_pos_err * swing_weight).sum(dim=1)
+        lateral_need = ((self.commands[:, 1].abs() / .45) + .35 * (self.commands[:, 2].abs() / 1.4)).clamp(0., 1.)
+        return total_err * (1. - lateral_need)
+
+    def _reward_feet_contact_forces(self):
+        # 低速守住 85 N 轻柔触地，高速（2.0 m/s）放宽至 115 N 支撑爆发力
+        speed_frac = (self.commands[:, :2].norm(dim=1) / 2.0).clamp(0., 1.)
+        max_f = self.cfg.rewards.max_contact_force + (
+            float(getattr(self.cfg.rewards, 'max_contact_force_fast', 115.0)) - self.cfg.rewards.max_contact_force
+        ) * speed_frac
+        forces = torch.norm(self.contact_forces[:, self.feet_indices, :], dim=-1)
+        return (forces - max_f[:, None]).clamp(min=0.).sum(dim=1)
+
+    def _reward_soft_landing(self):
+        # 随速度平滑放宽触地垂速阈值（0.20 -> 0.45 m/s），既保留低速轻盈又不压制高速冲刺
+        gait = self.cfg.gait
+        contact = self.get_foot_contact_mask()
+        touchdown = contact & ~self.prev_foot_contact
+        self.prev_foot_contact = contact.clone()
+        ground = self.ground_height_at(self.feet_pos[:, :, :2])
+        height = (self.feet_pos[:, :, 2] - ground - gait.foot_radius_m).clamp(min=0.)
+        near_ground = (~contact) & (height < gait.soft_landing_height_m)
+        down = (-self.feet_vel[:, :, 2]).clamp(min=0.)
+        speed_z = torch.where(touchdown, torch.maximum(self.prev_down_speed, down), down)
+        self.prev_down_speed = down
+        vel_frac = (self.commands[:, :2].norm(dim=1) / 2.0).clamp(0., 1.)
+        vel_tol = gait.soft_landing_vel_m_s + (
+            float(getattr(gait, 'soft_landing_vel_fast_m_s', .45)) - gait.soft_landing_vel_m_s
+        ) * vel_frac
+        excess = (speed_z - vel_tol[:, None]).clamp(0., 1.)
+        impact = excess.square() * (touchdown.float() + .25 * near_ground.float())
+        return impact.sum(dim=1) * self._moving().float()

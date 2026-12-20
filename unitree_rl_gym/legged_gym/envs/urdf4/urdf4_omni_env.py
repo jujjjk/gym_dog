@@ -154,6 +154,14 @@ class Urdf4OmniRobot(LeggedRobot):
         self.kp = self.p_gains.repeat(n, 1)
         self.kd = self.d_gains.repeat(n, 1)
         self.peak_torque = torch.full_like(default, act.peak_torque_limit_nm)
+        no_load_speed = getattr(act, "no_load_speed_rad_s", None)
+        self.no_load_speed = (
+            None if no_load_speed is None else torch.full_like(default, float(no_load_speed))
+        )
+        stall_torque = getattr(act, "stall_torque_nm", None)
+        self.stall_torque = (
+            None if stall_torque is None else torch.full_like(default, float(stall_torque))
+        )
         self.raw_pd_torques = torch.zeros_like(default)
         self.motor_torques = torch.zeros_like(default)
         self.raw_over_peak = torch.zeros(n, device=device)
@@ -247,6 +255,11 @@ class Urdf4OmniRobot(LeggedRobot):
         self.coulomb_friction[env_ids] = act.coulomb_friction_nm * self._uniform(
             shape, dr.rs01_friction_scale_range if randomize_actuator else one
         )
+        if self.no_load_speed is not None:
+            nl_range = getattr(dr, "rs01_no_load_speed_scale_range", one)
+            self.no_load_speed[env_ids] = float(act.no_load_speed_rad_s) * self._uniform(
+                shape, nl_range if randomize_actuator else one
+            )
         offsets = dr.rs01_delay_step_offset_range if randomize_actuator else [0, 0]
         self.delay_steps[env_ids] = self.nominal_delay_steps + torch.randint(
             int(offsets[0]), int(offsets[1]) + 1, shape, device=self.device
@@ -469,8 +482,10 @@ class Urdf4OmniRobot(LeggedRobot):
             self.peak_torque,
             self.coulomb_friction,
             self.cfg.rs01_actuator.friction_smoothing_rad_s,
+            stall_torque_nm=self.stall_torque,
+            no_load_speed_rad_s=self.no_load_speed,
         )
-        excess = torch.clamp(self.raw_pd_torques.abs() - self.peak_torque, min=0.0) / self.peak_torque
+        excess = (self.raw_pd_torques - self.motor_torques).abs() / self.peak_torque
         self._raw_over_peak_sum += excess.square().mean(dim=1)
         # Torque-constant error scales the delivered torque, not the friction loss.
         return applied + (self.motor_strength - 1.0) * self.motor_torques

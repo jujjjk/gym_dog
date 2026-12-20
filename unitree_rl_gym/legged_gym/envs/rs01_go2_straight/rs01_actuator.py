@@ -76,17 +76,34 @@ def compute_rs01_joint_torques(
     peak_torque_limit_nm,
     coulomb_friction_nm,
     friction_smoothing_rad_s,
+    stall_torque_nm=None,
+    no_load_speed_rad_s=None,
 ):
-    """Return raw PD, electromagnetic and applied joint torque separately."""
+    """Return raw PD, electromagnetic and applied joint torque separately.
+
+    When ``no_load_speed_rad_s`` is provided, motoring-quadrant torque is further
+    bounded by the linear RS01 back-EMF envelope ``stall_torque * (1 - |w| / w_nl)``,
+    while regenerative braking stays bounded by ``+-peak_torque_limit_nm``.
+    """
     raw_pd_torque_nm = (
         kp_nm_per_rad * (response_target_rad - joint_position_rad)
         - kd_nm_per_rad_s * joint_velocity_rad_s
     )
-    motor_electromagnetic_torque_nm = torch.clamp(
-        raw_pd_torque_nm,
-        min=-peak_torque_limit_nm,
-        max=peak_torque_limit_nm,
-    ).clone()
+    if no_load_speed_rad_s is not None:
+        stall = peak_torque_limit_nm if stall_torque_nm is None else stall_torque_nm
+        w_pos = torch.clamp(joint_velocity_rad_s, min=0.0)
+        w_neg = torch.clamp(-joint_velocity_rad_s, min=0.0)
+        emf_pos = stall * torch.clamp(1.0 - w_pos / no_load_speed_rad_s, min=0.0)
+        emf_neg = stall * torch.clamp(1.0 - w_neg / no_load_speed_rad_s, min=0.0)
+        hi = torch.minimum(peak_torque_limit_nm, emf_pos)
+        lo = -torch.minimum(peak_torque_limit_nm, emf_neg)
+        motor_electromagnetic_torque_nm = torch.clamp(raw_pd_torque_nm, min=lo, max=hi).clone()
+    else:
+        motor_electromagnetic_torque_nm = torch.clamp(
+            raw_pd_torque_nm,
+            min=-peak_torque_limit_nm,
+            max=peak_torque_limit_nm,
+        ).clone()
 
     smoothing = max(float(friction_smoothing_rad_s), 1.0e-4)
     friction_nm = coulomb_friction_nm * torch.tanh(

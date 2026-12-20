@@ -262,6 +262,8 @@ class RealIdEvalSim(StudentSim):
         act = self.c["actuator"]
         limit = float(act["peak_torque_limit_nm"]) if torque_limit is None else float(torque_limit)
         smooth = float(act["friction_smoothing_rad_s"])
+        no_load_speed = act.get("no_load_speed_rad_s")
+        stall_torque = float(act.get("stall_torque_nm", limit)) if no_load_speed is not None else None
         for substep in range(self.decimation):
             if self.response_tick % self.response_every == 0:
                 self.delay = np.roll(self.delay, 1, axis=0)
@@ -272,7 +274,15 @@ class RealIdEvalSim(StudentSim):
             q_now = self.d.qpos[self.qa].astype(np.float32)
             dq_now = self.d.qvel[self.va].astype(np.float32)
             self.raw = self.kp * (self.response - q_now) - self.kd * dq_now
-            self.motor = np.clip(self.raw, -limit, limit)
+            if no_load_speed is not None:
+                w_nl = float(no_load_speed)
+                emf_pos = stall_torque * np.clip(1.0 - np.maximum(dq_now, 0.0) / w_nl, 0.0, 1.0)
+                emf_neg = stall_torque * np.clip(1.0 - np.maximum(-dq_now, 0.0) / w_nl, 0.0, 1.0)
+                hi = np.minimum(limit, emf_pos)
+                lo = -np.minimum(limit, emf_neg)
+                self.motor = np.clip(self.raw, lo, hi)
+            else:
+                self.motor = np.clip(self.raw, -limit, limit)
             self.applied = self.motor - self.coulomb_vec * np.tanh(dq_now / smooth)
             self.d.qfrc_applied[:] = 0.0
             self.d.qfrc_applied[self.va] = self.applied

@@ -1,0 +1,306 @@
+{
+  "model_id": "urdf4_blind_4500_7a44b0af58df",
+  "calibration_reference": "RS01-URDF4-20261217 verified motor map (all 12 signs=-1) + Real-ID + Back-EMF aligned Scratch 4500 (urdf4_blind_4500_7a44b0af58df) + recalibrated Scratch4500 V3 DirectionCorrector (full 2.00 m/s) + autonomous stand-up (50us dual-SPI)",
+  "kp": 40.0,
+  "kd": 1.0,
+  "torque_limit_nm": 15.5,
+  "fault_torque_limit_nm": 17.0,
+  "temperature_limit_c": 75.0,
+  "command_timeout_ms": 200,
+  "policy": {
+    "imu_mount_rpy_deg": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "imu_gyro_bias_rad_s": [
+      0.0114,
+      0.0,
+      0.0
+    ],
+    "command_min": [
+      -0.8,
+      -0.45,
+      -1.4
+    ],
+    "command_max": [
+      2.0,
+      0.45,
+      1.4
+    ],
+    "max_tilt_rad": 1.15,
+    "start_tolerance_rad": 0.18,
+    "direction_corrector": {
+      "enabled": true,
+      "vy_knots": [
+        -0.45,
+        -0.3,
+        -0.15,
+        0.0,
+        0.15,
+        0.3,
+        0.45
+      ],
+      "dvx_from_vy": [
+        0.0126,
+        0.0091,
+        0.01,
+        0.0,
+        -0.0036,
+        -0.0025,
+        0.001
+      ],
+      "dvy_from_vy": [
+        0.0052,
+        0.0047,
+        -0.0003,
+        0.0,
+        -0.0034,
+        -0.005,
+        -0.0128
+      ],
+      "dwz_from_vy": [
+        -0.0038,
+        0.0003,
+        -0.0046,
+        0.0,
+        -0.003,
+        0.0027,
+        0.001
+      ],
+      "vx_knots": [
+        -0.8,
+        -0.5,
+        -0.25,
+        0.0,
+        0.2,
+        0.4,
+        0.6,
+        0.8,
+        1.0,
+        1.2,
+        1.4,
+        1.6,
+        1.8,
+        2.0
+      ],
+      "dvy_from_vx": [
+        -0.0029,
+        0.0016,
+        0.0006,
+        0.0,
+        0.0063,
+        0.0054,
+        0.0021,
+        0.0011,
+        0.0069,
+        0.0035,
+        -0.0013,
+        -0.0046,
+        0.0026,
+        0.0041
+      ],
+      "dwz_from_vx": [
+        -0.0185,
+        -0.0012,
+        -0.0003,
+        0.0,
+        -0.0088,
+        -0.0112,
+        -0.0032,
+        -0.0045,
+        0.0078,
+        0.0062,
+        -0.0061,
+        0.0023,
+        0.0036,
+        0.0125
+      ],
+      "dvx_from_vx": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "turn_fade_wz_rad_s": 0.25,
+      "heading_hold_enabled": true,
+      "kp_yaw": 2.0,
+      "ki_yaw": 0.5,
+      "kd_yaw": 0.06,
+      "yaw_int_limit_rad_s": 0.07,
+      "max_hold_wz_rad_s": 0.18,
+      "stand_planar_thresh_m_s": 0.03,
+      "turn_wz_thresh_rad_s": 0.05,
+      "post_turn_settle_s": 0.16,
+      "stand_decay_tau_s": 0.04,
+      "bias_adapt_enabled": false,
+      "bias_stand_wait_s": 1.2,
+      "bias_max_gyro_rad_s": 0.03,
+      "bias_ema_alpha": 0.015,
+      "bias_limit_rad_s": 0.03,
+      "delta_filter_tau_s": 0.06,
+      "max_delta_vx": 0.05,
+      "max_delta_vy": 0.05,
+      "max_delta_wz": 0.2,
+      "vx_limits": [
+        -0.85,
+        2.05
+      ],
+      "vy_limits": [
+        -0.52,
+        0.52
+      ],
+      "wz_limits": [
+        -1.45,
+        1.45
+      ]
+    },
+    "command_timeout_action": "zero",
+    "stand_up": {
+      "enabled": true,
+      "pre_stand_pose_rad": [
+        0.0,
+        0.25,
+        0.55,
+        0.0,
+        -0.25,
+        -0.55,
+        0.0,
+        0.25,
+        0.55,
+        0.0,
+        -0.25,
+        -0.55
+      ],
+      "prep_duration_s": 1.6,
+      "rise_duration_s": 2.8,
+      "hip_first_fraction": 0.4,
+      "hold_s": 0.5,
+      "settle_joint_speed_rad_s": 0.3,
+      "use_nominal_stand_target": false,
+      "kp": 55.0,
+      "kd": 2.8,
+      "auto_start_policy": false
+    }
+  },
+  "motors": {
+    "0x11": {
+      "joint": "FR_hip_joint",
+      "sign": -1,
+      "zero_rad": 0.0,
+      "minimum_rad": -1.05,
+      "maximum_rad": 1.05,
+      "max_speed_rad_s": 28.0,
+      "max_tracking_error_rad": 2.5
+    },
+    "0x12": {
+      "joint": "FR_thigh_joint",
+      "sign": -1,
+      "zero_rad": 0.0,
+      "minimum_rad": -2.76,
+      "maximum_rad": 2.3,
+      "max_speed_rad_s": 28.0,
+      "max_tracking_error_rad": 2.5
+    },
+    "0x13": {
+      "joint": "FR_calf_joint",
+      "sign": -1,
+      "zero_rad": 0.0,
+      "minimum_rad": -0.1,
+      "maximum_rad": 1.92,
+      "max_speed_rad_s": 28.0,
+      "max_tracking_error_rad": 2.5
+    },
+    "0x21": {
+      "joint": "FL_hip_joint",
+      "sign": -1,
+      "zero_rad": 0.0,
+      "minimum_rad": -1.05,
+      "maximum_rad": 1.05,
+      "max_speed_rad_s": 28.0,
+      "max_tracking_error_rad": 2.5
+    },
+    "0x22": {
+      "joint": "FL_thigh_joint",
+      "sign": -1,
+      "zero_rad": 0.0,
+      "minimum_rad": -2.3,
+      "maximum_rad": 2.76,
+      "max_speed_rad_s": 28.0,
+      "max_tracking_error_rad": 2.5
+    },
+    "0x23": {
+      "joint": "FL_calf_joint",
+      "sign": -1,
+      "zero_rad": 0.0,
+      "minimum_rad": -1.92,
+      "maximum_rad": 0.1,
+      "max_speed_rad_s": 28.0,
+      "max_tracking_error_rad": 2.5
+    },
+    "0x31": {
+      "joint": "RL_hip_joint",
+      "sign": -1,
+      "zero_rad": 0.0,
+      "minimum_rad": -1.05,
+      "maximum_rad": 1.05,
+      "max_speed_rad_s": 28.0,
+      "max_tracking_error_rad": 2.5
+    },
+    "0x32": {
+      "joint": "RL_thigh_joint",
+      "sign": -1,
+      "zero_rad": 0.0,
+      "minimum_rad": -2.3,
+      "maximum_rad": 2.76,
+      "max_speed_rad_s": 28.0,
+      "max_tracking_error_rad": 2.5
+    },
+    "0x33": {
+      "joint": "RL_calf_joint",
+      "sign": -1,
+      "zero_rad": 0.0,
+      "minimum_rad": -1.92,
+      "maximum_rad": 0.1,
+      "max_speed_rad_s": 28.0,
+      "max_tracking_error_rad": 2.5
+    },
+    "0x41": {
+      "joint": "RR_hip_joint",
+      "sign": -1,
+      "zero_rad": 0.0,
+      "minimum_rad": -1.05,
+      "maximum_rad": 1.05,
+      "max_speed_rad_s": 28.0,
+      "max_tracking_error_rad": 2.5
+    },
+    "0x42": {
+      "joint": "RR_thigh_joint",
+      "sign": -1,
+      "zero_rad": 0.0,
+      "minimum_rad": -2.76,
+      "maximum_rad": 2.3,
+      "max_speed_rad_s": 28.0,
+      "max_tracking_error_rad": 2.5
+    },
+    "0x43": {
+      "joint": "RR_calf_joint",
+      "sign": -1,
+      "zero_rad": 0.0,
+      "minimum_rad": -0.1,
+      "maximum_rad": 1.92,
+      "max_speed_rad_s": 28.0,
+      "max_tracking_error_rad": 2.5
+    }
+  }
+}

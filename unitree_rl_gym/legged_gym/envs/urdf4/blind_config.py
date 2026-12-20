@@ -457,3 +457,145 @@ class GracefulRealIdWarm2400PPO(GracefulRealIdPPO):
         max_std = .35
         save_interval = 100
         max_iterations = 2500
+
+
+class GracefulFastRealIdCfg(GracefulRealIdCfg):
+    """2.0 m/s 高速优雅小跑 + RS01 真实反电动势力矩-转速包络 + 强去外八（Real-ID 真机对齐）。
+
+    相比 GracefulRealIdCfg（Warm 800）：
+    1. 解锁软件目标限速器（4/6/8.5 -> 7/12/18 rad/s，加速度 240/380/560 rad/s^2），软力矩限幅 15.5 Nm；
+    2. 补齐 RS01 真实反电动势线性衰减包络（17 Nm 堵转 / 33 rad/s 空载，含 0.92-1.05 电池压降随机化），
+       杜绝仿真高速作弊，确保真机不软腿塌腰；
+    3. 速度包络扩至 [-0.8, 2.0] m/s（横移 +-0.45、转向 +-1.4），步频随速自适应 2.2 -> 3.2 Hz，
+       1.1 m/s 以下纯贴地小跑、1.1-2.0 m/s 允许短腾空飞跃小跑（Flying Trot）；
+    4. 压低低速抬腿目标（0.2 m/s 约 37 mm -> 1.8-2.0 m/s 约 95 mm），并把摆动相髋外展惩罚加大 2.5x + 角速度阻尼，
+       彻底根治低速大高抬腿与外八划弧。
+    """
+
+    class env(GracefulRealIdCfg.env):
+        episode_length_s = 20.
+
+    class commands(GracefulRealIdCfg.commands):
+        stand_probability = .12
+        resampling_time = 4.
+        single_axis_probability = .65
+        frontier_probability = .15
+        axis_replay_probability = .35
+        diagonal_fraction = .25
+        forward_speeds = [.20, .35, .55, .80, 1.10, 1.40, 1.70, 2.00]
+        lateral_speeds = [.15, .25, .40]
+
+        class ranges(GracefulRealIdCfg.commands.ranges):
+            lin_vel_x = [-.8, 2.0]
+            lin_vel_y = [-.45, .45]
+            ang_vel_yaw = [-1.4, 1.4]
+
+    class command_curriculum(GracefulRealIdCfg.command_curriculum):
+        enabled = True
+        initial_level = .45
+        level_step = .08
+        min_linear_tracking = .72
+        min_yaw_tracking = .64
+        min_timeout_fraction = .85
+        ema_rate = .12
+
+    class rs01_actuator(GracefulRealIdCfg.rs01_actuator):
+        peak_torque_limit_nm = 15.5
+        stall_torque_nm = 17.0
+        no_load_speed_rad_s = 33.0
+        target_rate_limit_rad_s = {"hip": 7.0, "thigh": 12.0, "calf": 18.0}
+        target_acceleration_limit_rad_s2 = {"hip": 240.0, "thigh": 380.0, "calf": 560.0}
+
+    class domain_rand(GracefulRealIdCfg.domain_rand):
+        # 覆盖电池满电至低电约 8% 压降导致的 RS01 空载转速波动（30.4-34.6 rad/s）
+        rs01_no_load_speed_scale_range = [0.92, 1.05]
+
+    class gait(GracefulRealIdCfg.gait):
+        # 慢走轻盈自然（0.2 m/s 约 37 mm），高速舒展折膝（1.8-2.0 m/s 约 95 mm）
+        walking_peak_m = .030
+        forward_peak_gain = .036
+        clearance_speed_max = 1.8
+        max_peak_m = .095
+        # 速度自适应摆动时长：低速 0.21 s (~2.2 Hz) -> 高速 0.145 s (~3.1-3.2 Hz)
+        air_time_slow_s = .21
+        air_time_fast_s = .145
+        air_time_speed_max = 2.0
+        air_time_sigma_s = .045
+        max_air_time_s = .30
+        # 1.1 m/s 以下严禁腾空，1.1-1.5 m/s 平滑放开短腾空（Flying Trot）
+        flight_allow_speed_start = 1.1
+        flight_allow_speed_full = 1.5
+        # 低速柔落（0.20 m/s），高速按速度放宽触地垂速上限（至 0.45 m/s）
+        soft_landing_height_m = .022
+        soft_landing_vel_m_s = .20
+        soft_landing_vel_fast_m_s = .45
+        # 紧凑低速步幅 + 舒展高速步幅（2.0 m/s 时 +-21.1 cm，不触膝关节伸直死点）
+        foot_x_base_reach_m = .035
+        foot_x_vel_reach_s = .088
+        foot_x_yaw_reach_m_per_rad = .025
+
+    class rewards(GracefulRealIdCfg.rewards):
+        tracking_sigma = .12
+        yaw_tracking_sigma = .12
+        cycle_lin_vel_sigma_m_s = .06
+        cycle_yaw_rate_sigma_rad_s = .06
+        base_height_target = .275
+        max_contact_force = 85.0
+        max_contact_force_fast = 115.0
+
+        class scales(GracefulRealIdCfg.rewards.scales):
+            tracking_lin_vel = 2.5
+            tracking_ang_vel = 1.1
+            # 纯角度去外八（配合摆动相 1.6x 加权，首轮扣分与成功 scratch 一致约 -0.001）
+            hip_deviation = -3.5
+            orientation = -6.0
+            ang_vel_xy = -.22
+            base_height = -45.0
+            soft_landing = -2.2
+            feet_contact_forces = -.015
+            electrical_load = -.035
+            action_rate = -.012
+            raw_torque_over_peak = -.60
+
+
+class GracefulFastRealIdPPO(GracefulRealIdPPO):
+    class policy(GracefulRealIdPPO.policy):
+        init_noise_std = .65
+
+    class algorithm(GracefulRealIdPPO.algorithm):
+        learning_rate = 1.0e-3
+        schedule = 'adaptive'
+        desired_kl = .01
+        entropy_coef = .0035
+
+    class runner(GracefulRealIdPPO.runner):
+        experiment_name = 'urdf4_graceful_fast_real_id'
+        save_interval = 100
+        max_iterations = 4500
+
+
+class GracefulFastRealIdWarm800PPO(GracefulFastRealIdPPO):
+    """以已验证优雅步态 Warm 800 为起点，在新限速器+反电动势+去外八环境下平滑扩速至 2.0 m/s。"""
+
+    class policy(GracefulFastRealIdPPO.policy):
+        init_noise_std = .28
+
+    class algorithm(GracefulFastRealIdPPO.algorithm):
+        learning_rate = 3.5e-4
+        schedule = 'adaptive'
+        desired_kl = .01
+        entropy_coef = .0015
+        num_learning_epochs = 5
+        num_mini_batches = 4
+        clip_param = .2
+
+    class runner(GracefulFastRealIdPPO.runner):
+        experiment_name = 'urdf4_graceful_fast_real_id_warm800'
+        source_checkpoint = 'logs/urdf4_graceful_real_id_20261217_warm2400/model_800.pt'
+        warm_initial_level = .50
+        critic_warmup_iters = 25
+        critic_warmup_lr = 3.0e-4
+        min_std = .04
+        max_std = .40
+        save_interval = 100
+        max_iterations = 3500

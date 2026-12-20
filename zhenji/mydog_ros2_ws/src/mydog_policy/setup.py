@@ -62,6 +62,16 @@ setup(
                 "resource/urdf4_graceful_warm800/motion_profile.real_rs01_full.json",
             ],
         ),
+        (
+            "share/" + package_name + "/models/urdf4_graceful_fast_scratch4500",
+            [
+                "resource/urdf4_graceful_fast_scratch4500/student.onnx",
+                "resource/urdf4_graceful_fast_scratch4500/model_contract.json",
+                "resource/urdf4_graceful_fast_scratch4500/direction_corrector.json",
+                "resource/urdf4_graceful_fast_scratch4500/motion_profile.real_rs01.json",
+                "resource/urdf4_graceful_fast_scratch4500/motion_profile.real_rs01_full.json",
+            ],
+        ),
     ],
     install_requires=["setuptools"],
     zip_safe=True,

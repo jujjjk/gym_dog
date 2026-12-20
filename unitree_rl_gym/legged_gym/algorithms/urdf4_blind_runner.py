@@ -21,7 +21,7 @@ def train_blind(env, cfg, train, output, iterations, seconds, resume):
     runner = train['runner']
     exp_name = runner['experiment_name']
     is_graceful_dir = exp_name == 'urdf4_graceful_dir'
-    is_graceful_warm = exp_name == 'urdf4_graceful_real_id_warm2400'
+    is_graceful_warm = exp_name in ('urdf4_graceful_real_id_warm2400', 'urdf4_graceful_fast_real_id_warm800')
     is_graceful = exp_name.startswith('urdf4_graceful')
     anchor_actor = None
     if is_graceful_dir:
@@ -42,7 +42,7 @@ def train_blind(env, cfg, train, output, iterations, seconds, resume):
                 source_path = ROOT / source_path
             src_state = torch.load(source_path, map_location='cpu')
             policy.load_state_dict(src_state['policy'])
-            env.command_level = 1.0
+            env.command_level = float(runner.get('warm_initial_level', 1.0))
             with torch.no_grad():
                 policy.std.fill_(train['policy']['init_noise_std'])
     elif is_graceful:
