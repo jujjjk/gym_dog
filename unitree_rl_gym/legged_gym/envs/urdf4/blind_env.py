@@ -234,9 +234,15 @@ class CoordinatedRobot(BlindRobot):
 
     def compute_observations(self):
         # 刚执行完的动作按旧指令评分，下一拍观测使用新指令。重置项已单独采样。
-        due = (self.episode_length_buf > 0) & (self.episode_length_buf % self.command_resample_steps == 0)
+        due = self._commands_due()
         self._resample_commands(due.nonzero().flatten())
         super().compute_observations()
+
+    def _commands_due(self):
+        return (self.episode_length_buf > 0) & (self.episode_length_buf % self.command_resample_steps == 0)
+
+    def _line_elapsed_ticks(self):
+        return (self.episode_length_buf - 1) % self.command_resample_steps + 1
 
     def _update_line_tracking(self):
         # 入段坐标内逐拍累计真实位移，未满一个周期时只外推已有的位移。
@@ -265,7 +271,7 @@ class CoordinatedRobot(BlindRobot):
         yaw = (heading * cfg.correction_fraction).clamp(-cfg.yaw_correction_rad, cfg.yaw_correction_rad)
         # 在入段系对比整段位移与目标。换档后的首周期只计算已执行拍数，保持周期均值尺度。
         translating = (speed > 0.) & (self.commands[:, 2] == 0.)
-        ticks = (self.episode_length_buf - 1) % self.command_resample_steps + 1
+        ticks = self._line_elapsed_ticks()
         fraction = (ticks * self.dt / self.cfg.gait.period_s).clamp(max=1.)
         travel = command * self.cfg.gait.period_s - normal * lateral[:, None]
         target = torch.cat((travel, -yaw[:, None]), dim=1)

@@ -117,6 +117,10 @@ class PPO:
         last_values= self.actor_critic.evaluate(last_critic_obs).detach()
         self.storage.compute_returns(last_values, self.gamma, self.lam)
 
+    def auxiliary_loss(self, observations, action_mean):
+        """由具体算法提供与策略损失一起求导的辅助项。"""
+        return 0.
+
     def update(self):
         mean_value_loss = 0
         mean_surrogate_loss = 0
@@ -169,6 +173,8 @@ class PPO:
                     value_loss = (returns_batch - value_batch).pow(2).mean()
 
                 loss = surrogate_loss + self.value_loss_coef * value_loss - self.entropy_coef * entropy_batch.mean()
+
+                loss = loss + self.auxiliary_loss(obs_batch, mu_batch)
 
                 # Gradient step
                 self.optimizer.zero_grad()

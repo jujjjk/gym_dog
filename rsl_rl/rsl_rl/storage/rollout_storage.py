@@ -169,6 +169,7 @@ class RolloutStorage:
                 start = i*mini_batch_size
                 end = (i+1)*mini_batch_size
                 batch_idx = indices[start:end]
+                self.batch_indices = batch_idx  # 辅助样本与当前观测共用同一批乱序索引。
 
                 obs_batch = observations[batch_idx]
                 critic_observations_batch = critic_observations[batch_idx]

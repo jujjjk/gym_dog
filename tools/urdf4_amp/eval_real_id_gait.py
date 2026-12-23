@@ -68,17 +68,26 @@ def load_or_export_bundle(source: Path, tmp_root: Path):
     train = settings["train"]
     ckpt = torch.load(source, map_location="cpu")
 
-    from rsl_rl.modules import ActorCritic
-    policy = ActorCritic(
-        cfg["env"]["num_observations"],
-        cfg["env"]["num_privileged_obs"],
-        12,
-        **train["policy"],
-    )
     exp_name = train["runner"]["experiment_name"]
-    if not exp_name.startswith("urdf4_graceful"):
-        from legged_gym.algorithms.urdf4_blind import BlindStudent
-        policy.actor = BlindStudent(policy.actor)
+    if exp_name == "urdf4_rough_slope_himloco":
+        from legged_gym.algorithms.him_ppo import HIMActorCritic
+        policy = HIMActorCritic(
+            cfg["env"]["num_observations"],
+            cfg["env"]["num_privileged_obs"],
+            12,
+            **train["policy"],
+        )
+    else:
+        from rsl_rl.modules import ActorCritic
+        policy = ActorCritic(
+            cfg["env"]["num_observations"],
+            cfg["env"]["num_privileged_obs"],
+            12,
+            **train["policy"],
+        )
+        if not (exp_name.startswith("urdf4_graceful") or exp_name.startswith("urdf4_rough_slope")):
+            from legged_gym.algorithms.urdf4_blind import BlindStudent
+            policy.actor = BlindStudent(policy.actor)
     policy.load_state_dict(ckpt["policy"])
     policy.actor.eval()
 
